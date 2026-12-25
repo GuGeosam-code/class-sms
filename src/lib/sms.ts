@@ -1,0 +1,104 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { GatewaySettings } from '../types';
+import { cleanPhoneDigits } from './phone';
+
+interface NativeSmsPluginInterface {
+  checkSmsPermission(): Promise<{ granted: boolean }>;
+  requestSmsPermission(): Promise<{ granted: boolean }>;
+  openAppSettings(): Promise<void>;
+  sendSms(options: {
+    phone: string;
+    message: string;
+    simNumber?: number;
+  }): Promise<{ ok: boolean }>;
+  getContacts(): Promise<{ contacts: Array<{ rawName: string; phone: string }> }>;
+}
+
+const NativeSms = registerPlugin<NativeSmsPluginInterface>('NativeSms');
+
+export function isNativeApp(): boolean {
+  return Capacitor.isNativePlatform();
+}
+
+export async function checkNativeSmsPermission(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    const res = await NativeSms.checkSmsPermission();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function requestNativeSmsPermission(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    const res = await NativeSms.requestSmsPermission();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function openNativeAppSettings(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    await NativeSms.openAppSettings();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function loadNativePhoneContacts(): Promise<
+  Array<{ rawName: string; phone: string }>
+> {
+  if (!isNativeApp()) {
+    throw new Error('안드로이드 설치 앱에서만 폰 연락처를 직접 불러올 수 있습니다.');
+  }
+  const res = await NativeSms.getContacts();
+  return res.contacts || [];
+}
+
+export interface SendSmsResult {
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Sends an SMS directly from the Android device SIM using native SmsManager.
+ */
+export async function sendSingleSms(
+  settings: GatewaySettings,
+  phone: string,
+  message: string,
+): Promise<SendSmsResult> {
+  if (!isNativeApp()) {
+    return {
+      ok: false,
+      error: '문자 직접 발송은 안드로이드 설치 앱(APK)에서 동작합니다.',
+    };
+  }
+
+  const digits = cleanPhoneDigits(phone);
+  if (!digits) {
+    return { ok: false, error: '유효하지 않은 전화번호입니다.' };
+  }
+
+  try {
+    await NativeSms.sendSms({
+      phone: digits,
+      message,
+      simNumber: settings.simNumber || 0,
+    });
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : '문자 발송에 실패했습니다.',
+    };
+  }
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

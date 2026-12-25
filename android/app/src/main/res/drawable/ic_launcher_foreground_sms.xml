@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Warm paper speech bubble centered in safe zone (26..82) -->
+    <path
+        android:fillColor="#FFFBF2"
+        android:pathData="M34,30 L74,30 C78.4,30 82,33.6 82,38 L82,62 C82,66.4 78.4,70 74,70 L48,70 L36,79 L36,70 L34,70 C29.6,70 26,66.4 26,62 L26,38 C26,33.6 29.6,30 34,30 Z" />
+
+    <!-- Bold terracotta paper-plane send symbol inside bubble -->
+    <path
+        android:fillColor="#B45309"
+        android:pathData="M39,49 L69,38 L61,62 L53,54 L63,43 L49,52 Z" />
+
+    <!-- Forest green quick-send badge dot -->
+    <path
+        android:fillColor="#1F513F"
+        android:pathData="M78,29 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
+</vector>
