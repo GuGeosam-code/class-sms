@@ -2,13 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CalendarCheck,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
-  Copy,
   Download,
   FileText,
-  Link2,
   Loader2,
   LogOut,
   Send,
@@ -20,7 +16,6 @@ import {
 import type { AppDataBackup, GatewaySettings } from '../types';
 import {
   checkNativeSmsPermission,
-  copyTextNative,
   exportBackupNative,
   openNativeAppSettings,
   requestNativePhoneStatePermission,
@@ -30,13 +25,8 @@ import {
 import { formatPhoneDisplay } from '../lib/phone';
 import {
   clearGoogleAuthState,
-  DEEPLINK_EXAMPLE,
-  ENV_GOOGLE_CLIENT_ID,
   fetchAttendanceFromGoogleSheet,
-  getGoogleClientId,
   getStoredGoogleUser,
-  OAUTH_REDIRECT_URI,
-  saveGoogleClientId,
   signInGoogleForAttendance,
   type GoogleUserProfile,
   type SheetStudentEntry,
@@ -76,10 +66,6 @@ export default function SettingsTab({
   // Google Sheets [학급출첵] sync state
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(() =>
     getStoredGoogleUser(),
-  );
-  const [googleClientId, setGoogleClientId] = useState<string>(() => getGoogleClientId());
-  const [googleSetupOpen, setGoogleSetupOpen] = useState<boolean>(
-    () => !getGoogleClientId() && !ENV_GOOGLE_CLIENT_ID,
   );
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleMsg, setGoogleMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -151,18 +137,6 @@ export default function SettingsTab({
   };
 
   const handleGoogleSignIn = async () => {
-    const trimmed = googleClientId.trim();
-    if (trimmed && !ENV_GOOGLE_CLIENT_ID) {
-      saveGoogleClientId(trimmed);
-    }
-    if (!getGoogleClientId()) {
-      setGoogleSetupOpen(true);
-      setGoogleMsg({
-        ok: false,
-        text: '먼저 아래에 Google Client ID를 입력해 주세요.',
-      });
-      return;
-    }
     setGoogleBusy(true);
     setGoogleMsg(null);
     try {
@@ -213,14 +187,6 @@ export default function SettingsTab({
     } finally {
       setGoogleBusy(false);
     }
-  };
-
-  const handleCopyHelper = async (text: string, label: string) => {
-    const ok = await copyTextNative(text);
-    setGoogleMsg({
-      ok,
-      text: ok ? `${label} 복사 완료!` : '복사에 실패했습니다.',
-    });
   };
 
   const _typeCheck: AppDataBackup['version'] = 1;
@@ -337,14 +303,12 @@ export default function SettingsTab({
         </>
       )}
 
-      {/* Google Sheets [학급출첵] & Deep Link Sync Section */}
+      {/* Google Sheets [학급출첵] Sync Section */}
       <section className="space-y-3 rounded-xl border border-[#DDD4BF] bg-[#FFFDF9] p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <CalendarCheck className="h-4 w-4 text-[#1F513F]" />
-            <h2 className="text-sm font-bold text-[#1F1D1A]">
-              학급출첵 연동 (Google · 딥링크)
-            </h2>
+            <h2 className="text-sm font-bold text-[#1F1D1A]">학급출첵 연동</h2>
           </div>
           {googleUser && (
             <span className="rounded bg-[#E8F3EE] px-2 py-0.5 text-[10px] font-bold text-[#1F513F]">
@@ -386,8 +350,8 @@ export default function SettingsTab({
         ) : (
           <div className="space-y-2">
             <p className="text-xs leading-relaxed text-[#78716C]">
-              구글 계정으로 로그인하면 PC·폰 출석 웹앱(<strong className="text-[#1F1D1A]">학급출첵</strong>)의
-              오늘 지각·결석·조퇴 학생을 발송 화면으로 자동 불러옵니다.
+              구글 계정으로 로그인하면 <strong className="text-[#1F1D1A]">학급출첵</strong>의
+              오늘 지각·결석·조퇴 학생을 발송 화면으로 바로 불러옵니다.
             </p>
             <button
               type="button"
@@ -415,85 +379,6 @@ export default function SettingsTab({
           >
             {googleMsg.text}
           </p>
-        )}
-
-        {/* Collapsible Client ID & Deep Link Guide */}
-        <button
-          type="button"
-          onClick={() => setGoogleSetupOpen((v) => !v)}
-          className="flex w-full items-center justify-between pt-1 text-xs font-bold text-[#57534E]"
-        >
-          <span className="inline-flex items-center gap-1">
-            <Link2 className="h-3.5 w-3.5" />
-            Google Client ID · 딥링크 연동 설정
-          </span>
-          {googleSetupOpen ? (
-            <ChevronUp className="h-4 w-4" />
-          ) : (
-            <ChevronDown className="h-4 w-4" />
-          )}
-        </button>
-
-        {googleSetupOpen && (
-          <div className="space-y-2.5 rounded-lg border border-[#E5DEC9] bg-[#F7F3EB] p-3 text-xs">
-            <div>
-              <label className="mb-1 block text-[11px] font-bold text-[#57534E]">
-                Google OAuth Client ID (학급출첵과 동일한 웹 클라이언트 ID)
-              </label>
-              <input
-                type="text"
-                value={googleClientId}
-                disabled={Boolean(ENV_GOOGLE_CLIENT_ID)}
-                onChange={(e) => {
-                  setGoogleClientId(e.target.value);
-                  saveGoogleClientId(e.target.value);
-                }}
-                placeholder="1234567890-xxxx.apps.googleusercontent.com"
-                className="w-full rounded-md border border-[#DDD4BF] bg-[#FFFDF9] px-2.5 py-2 font-mono text-[11px] text-[#1F1D1A] focus:border-[#1F513F] focus:outline-none disabled:opacity-60"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className="font-bold text-[#57534E]">
-                  Google Cloud 승인된 리디렉션 URI (1회 등록)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopyHelper(OAUTH_REDIRECT_URI, '리디렉션 URI')}
-                  className="inline-flex items-center gap-1 font-bold text-[#1F513F] hover:underline"
-                >
-                  <Copy className="h-3 w-3" /> 복사
-                </button>
-              </div>
-              <div className="truncate rounded border border-[#DDD4BF] bg-[#FFFDF9] px-2.5 py-1.5 font-mono text-[11px] text-[#1F1D1A]">
-                {OAUTH_REDIRECT_URI}
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className="font-bold text-[#57534E]">
-                  웹앱 바로 열기 딥링크 형식 (방법 A)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopyHelper(DEEPLINK_EXAMPLE, '딥링크 예시')}
-                  className="inline-flex items-center gap-1 font-bold text-[#B45309] hover:underline"
-                >
-                  <Copy className="h-3 w-3" /> 복사
-                </button>
-              </div>
-              <div className="truncate rounded border border-[#DDD4BF] bg-[#FFFDF9] px-2.5 py-1.5 font-mono text-[10px] text-[#57534E]">
-                {DEEPLINK_EXAMPLE}
-              </div>
-              <p className="mt-1 text-[10px] leading-relaxed text-[#78716C]">
-                파라미터: <code>nums</code>(번호), <code>names</code>(이름),{' '}
-                <code>status</code>(tardy/absence/early), <code>audience</code>(parent/student/both),{' '}
-                <code>note</code>(사유), <code>body</code>(직접 문구)
-              </p>
-            </div>
-          </div>
         )}
       </section>
 
