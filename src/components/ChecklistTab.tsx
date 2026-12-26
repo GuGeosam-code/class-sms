@@ -10,7 +10,12 @@ import {
   X,
 } from 'lucide-react';
 import type { ClassGroup, CollectionItem, SendAudience, Student } from '../types';
-import { cleanStudentDisplayName, createId } from '../lib/storage';
+import {
+  buildClassNumberMap,
+  cleanStudentDisplayName,
+  createId,
+  sortClassStudents,
+} from '../lib/storage';
 import { copyTextNative } from '../lib/sms';
 import { useKeyboardOpen } from '../lib/useKeyboardOpen';
 
@@ -74,11 +79,13 @@ export default function ChecklistTab({
   );
 
   const classStudents = useMemo(
-    () =>
-      students
-        .filter((s) => s.classId === activeClassId)
-        .sort((a, b) => a.name.localeCompare(b.name, 'ko')),
+    () => sortClassStudents(students.filter((s) => s.classId === activeClassId)),
     [students, activeClassId],
+  );
+
+  const classNumberMap = useMemo(
+    () => buildClassNumberMap(classStudents),
+    [classStudents],
   );
 
   const classCollections = useMemo(
@@ -157,14 +164,27 @@ export default function ChecklistTab({
     const nums = quickNums
       .split(/[\s,./]+/)
       .map((token) => parseInt(token, 10))
-      .filter((n) => Number.isFinite(n) && n >= 1 && n <= classStudents.length);
+      .filter((n) => Number.isFinite(n) && n >= 1);
 
-    if (nums.length === 0) {
-      showToast(`1 ~ ${classStudents.length} 사이 번호를 입력해 주세요.`);
+    const numToStudent = new Map<number, Student>();
+    classStudents.forEach((stu) => {
+      const n = classNumberMap.get(stu.id);
+      if (n != null && !numToStudent.has(n)) numToStudent.set(n, stu);
+    });
+
+    const targetIds = Array.from(
+      new Set(
+        nums
+          .map((n) => numToStudent.get(n)?.id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+
+    if (targetIds.length === 0) {
+      showToast('일치하는 출석번호가 없습니다. 번호를 확인해 주세요.');
       return;
     }
 
-    const targetIds = Array.from(new Set(nums.map((n) => classStudents[n - 1].id)));
     updateActiveItem((item) => {
       const set = new Set(item.submittedIds);
       for (const id of targetIds) {
@@ -213,13 +233,17 @@ export default function ChecklistTab({
 
   const displayedStudents = useMemo(() => {
     return classStudents
-      .map((stu, idx) => ({ stu, num: idx + 1, submitted: submittedSet.has(stu.id) }))
+      .map((stu, idx) => ({
+        stu,
+        num: classNumberMap.get(stu.id) ?? idx + 1,
+        submitted: submittedSet.has(stu.id),
+      }))
       .filter((entry) => {
         if (filter === 'unsubmitted') return !entry.submitted;
         if (filter === 'submitted') return entry.submitted;
         return true;
       });
-  }, [classStudents, submittedSet, filter]);
+  }, [classStudents, classNumberMap, submittedSet, filter]);
 
   // Long-press memo handlers
   const clearPressTimer = () => {
@@ -278,7 +302,7 @@ export default function ChecklistTab({
   // Copy text generation for KakaoTalk class chat
   const unsubmittedListText = useMemo(() => {
     return classStudents
-      .map((stu, idx) => ({ stu, num: idx + 1 }))
+      .map((stu, idx) => ({ stu, num: classNumberMap.get(stu.id) ?? idx + 1 }))
       .filter(({ stu }) => !submittedSet.has(stu.id))
       .map(({ stu, num }) => {
         const clean = cleanStudentDisplayName(stu.name) || stu.name;
@@ -287,7 +311,7 @@ export default function ChecklistTab({
         return `${num}번 ${clean}`;
       })
       .join(', ');
-  }, [classStudents, submittedSet, nameFormat]);
+  }, [classStudents, classNumberMap, submittedSet, nameFormat]);
 
   const chatAnnouncementText = useMemo(() => {
     if (!activeItem) return '';

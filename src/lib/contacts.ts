@@ -47,9 +47,11 @@ export function parseKoreanParentName(rawName: string): {
 /**
  * Parses Excel/CSV pasted text.
  * Supports:
- * - "김철수, 010-0000-1111, 010-1111-2222, 010-3333-4444" (name, student, mom, dad)
- * - "김철수, 010-1111-2222, 010-3333-4444" (name, mom, dad)
- * - "김철수 모, 010-1111-2222" / "김철수, 010-0000-1111" (auto-detects role)
+ * - "홍길동" (1 column: name-only for phone-less students or NEIS roster paste)
+ * - "1, 홍길동" or "1\t홍길동" (2 columns: attendance number + name)
+ * - "홍길동, 010-0000-1111, 010-1111-2222, 010-3333-4444" (name, student, mom, dad)
+ * - "홍길동, 010-1111-2222, 010-3333-4444" (name, mom, dad)
+ * - "홍길동 모, 010-1111-2222" / "홍길동, 010-0000-1111" (auto-detects role)
  */
 export function importFromCsvText(
   existingStudents: Student[],
@@ -70,10 +72,61 @@ export function importFromCsvText(
       ? line.split('\t').map((p) => p.trim())
       : line.split(',').map((p) => p.trim());
 
-    if (parts.length < 2) continue;
+    if (parts.length === 0 || !parts[0]) continue;
 
-    // Skip header row if detected
-    if (/^(학생|이름|성명|name)/i.test(parts[0]) && !isValidPhone(parts[1])) {
+    // Skip common header rows
+    if (
+      /^(번호|학번|학생|이름|성명|name|no\.?)$/i.test(parts[0]) &&
+      (!parts[1] || !isValidPhone(parts[1]))
+    ) {
+      continue;
+    }
+
+    // 1 column: name-only (e.g. NEIS roster name column paste)
+    if (parts.length === 1) {
+      const { studentName } = parseKoreanParentName(parts[0]);
+      if (!studentName || /^\d+$/.test(studentName)) continue;
+      const found = next.find((s) => s.classId === classId && s.name === studentName);
+      if (!found) {
+        next.push({
+          id: createId('stu'),
+          classId,
+          name: studentName,
+          studentPhone: '',
+          momPhone: '',
+          dadPhone: '',
+        });
+        addedCount++;
+      }
+      continue;
+    }
+
+    // 2 columns where col0 is attendance number (1~99) and col1 is name (not a phone)
+    if (
+      parts.length === 2 &&
+      /^\d{1,2}$/.test(parts[0]) &&
+      parts[1] &&
+      !isValidPhone(parts[1])
+    ) {
+      const stuNum = parseInt(parts[0], 10);
+      const { studentName } = parseKoreanParentName(parts[1]);
+      if (!studentName) continue;
+      const found = next.find((s) => s.classId === classId && s.name === studentName);
+      if (found) {
+        found.studentNumber = stuNum;
+        updatedCount++;
+      } else {
+        next.push({
+          id: createId('stu'),
+          classId,
+          studentNumber: stuNum,
+          name: studentName,
+          studentPhone: '',
+          momPhone: '',
+          dadPhone: '',
+        });
+        addedCount++;
+      }
       continue;
     }
 

@@ -110,6 +110,36 @@ export const DEFAULT_SETTINGS: GatewaySettings = {
   teacherSignature: '',
 };
 
+/**
+ * Sorts students in a class by explicit studentNumber (if any), then Korean alphabetical order.
+ */
+export function sortClassStudents(list: Student[]): Student[] {
+  return [...list].sort((a, b) => {
+    const aHas = typeof a.studentNumber === 'number' && a.studentNumber > 0;
+    const bHas = typeof b.studentNumber === 'number' && b.studentNumber > 0;
+    if (aHas && bHas && a.studentNumber !== b.studentNumber) {
+      return a.studentNumber! - b.studentNumber!;
+    }
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    return a.name.localeCompare(b.name, 'ko');
+  });
+}
+
+/**
+ * Computes each student's stable attendance number for a sorted class roster.
+ */
+export function buildClassNumberMap(sortedClassStudents: Student[]): Map<string, number> {
+  const map = new Map<string, number>();
+  sortedClassStudents.forEach((stu, idx) => {
+    const num =
+      typeof stu.studentNumber === 'number' && stu.studentNumber > 0
+        ? stu.studentNumber
+        : idx + 1;
+    map.set(stu.id, num);
+  });
+  return map;
+}
+
 export function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }

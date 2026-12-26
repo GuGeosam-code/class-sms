@@ -13,7 +13,12 @@ import {
   X,
 } from 'lucide-react';
 import type { ClassGroup, Student } from '../types';
-import { createId } from '../lib/storage';
+import {
+  buildClassNumberMap,
+  cleanStudentDisplayName,
+  createId,
+  sortClassStudents,
+} from '../lib/storage';
 import { formatPhoneDisplay } from '../lib/phone';
 import {
   importFromCsvText,
@@ -46,6 +51,7 @@ export default function StudentsTab({
   // Add/Edit Student modal
   const [studentModalOpen, setStudentModalOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [stuNumber, setStuNumber] = useState('');
   const [stuName, setStuName] = useState('');
   const [stuPhone, setStuPhone] = useState('');
   const [momPhone, setMomPhone] = useState('');
@@ -56,11 +62,12 @@ export default function StudentsTab({
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [csvText, setCsvText] = useState('');
 
-  // VCF file import modal
+  // VCF / Native phone contact import modal
   const DEFAULT_VCF_KEYWORD = '어머니, 아버지, 엄마, 아빠, 학생';
   const [vcfModalOpen, setVcfModalOpen] = useState(false);
   const [vcfContacts, setVcfContacts] = useState<VcfContact[]>([]);
   const [vcfKeyword, setVcfKeyword] = useState(DEFAULT_VCF_KEYWORD);
+  const [vcfMatchClassOnly, setVcfMatchClassOnly] = useState(false);
   const [vcfSelectedIds, setVcfSelectedIds] = useState<string[]>([]);
   const vcfInputRef = useRef<HTMLInputElement>(null);
 
@@ -93,7 +100,33 @@ export default function StudentsTab({
     return () => window.removeEventListener('app-back', onBack);
   }, [studentModalOpen, vcfModalOpen, csvModalOpen, selectMode]);
 
+  const classStudents = useMemo(
+    () => sortClassStudents(students.filter((s) => s.classId === activeClassId)),
+    [students, activeClassId],
+  );
+
+  const classNumberMap = useMemo(
+    () => buildClassNumberMap(classStudents),
+    [classStudents],
+  );
+
+  const classNameSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of classStudents) {
+      const clean = cleanStudentDisplayName(s.name);
+      if (clean) set.add(clean);
+      if (s.name.trim()) set.add(s.name.trim());
+    }
+    return set;
+  }, [classStudents]);
+
   const filteredVcfContacts = useMemo(() => {
+    if (vcfMatchClassOnly && classNameSet.size > 0) {
+      return vcfContacts.filter((c) => {
+        const parsed = parseKoreanParentName(c.rawName);
+        return classNameSet.has(parsed.studentName);
+      });
+    }
     const terms = vcfKeyword
       .split(',')
       .map((t) => t.trim().toLowerCase())
@@ -103,15 +136,7 @@ export default function StudentsTab({
       const hay = `${c.rawName} ${c.phone}`.toLowerCase();
       return terms.some((term) => hay.includes(term));
     });
-  }, [vcfContacts, vcfKeyword]);
-
-  const classStudents = useMemo(
-    () =>
-      students
-        .filter((s) => s.classId === activeClassId)
-        .sort((a, b) => a.name.localeCompare(b.name, 'ko')),
-    [students, activeClassId],
-  );
+  }, [vcfContacts, vcfKeyword, vcfMatchClassOnly, classNameSet]);
 
   const displayedClassStudents = useMemo(() => {
     const q = rosterSearch.trim().toLowerCase();
@@ -138,6 +163,28 @@ export default function StudentsTab({
     setTimeout(() => setNotice(null), 4000);
   };
 
+  const openVcfWithParsed = (parsed: VcfContact[]) => {
+    setVcfContacts(parsed);
+    if (classNameSet.size > 0) {
+      const classMatched = parsed.filter((c) =>
+        classNameSet.has(parseKoreanParentName(c.rawName).studentName),
+      );
+      if (classMatched.length > 0) {
+        setVcfMatchClassOnly(true);
+        setVcfKeyword('');
+        setVcfSelectedIds(classMatched.map((c) => c.id));
+        return;
+      }
+    }
+    setVcfMatchClassOnly(false);
+    const defaultTerms = DEFAULT_VCF_KEYWORD.split(',').map((t) => t.trim().toLowerCase());
+    const matched = parsed.filter((c) =>
+      defaultTerms.some((t) => c.rawName.toLowerCase().includes(t)),
+    );
+    setVcfKeyword(DEFAULT_VCF_KEYWORD);
+    setVcfSelectedIds(matched.map((c) => c.id));
+  };
+
   const handleVcfFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -149,19 +196,23 @@ export default function StudentsTab({
         showNotice('err', '파일에서 연락처를 찾지 못했습니다. .vcf 파일인지 확인해 주세요.');
         return;
       }
-      setVcfContacts(parsed);
-      const defaultTerms = DEFAULT_VCF_KEYWORD.split(',').map((t) => t.trim().toLowerCase());
-      const matched = parsed.filter((c) =>
-        defaultTerms.some((t) => c.rawName.toLowerCase().includes(t)),
-      );
-      setVcfKeyword(DEFAULT_VCF_KEYWORD);
-      setVcfSelectedIds(matched.map((c) => c.id));
+      openVcfWithParsed(parsed);
     };
     reader.readAsText(file, 'utf-8');
     e.target.value = '';
   };
 
+  const applyVcfClassMatch = () => {
+    setVcfMatchClassOnly(true);
+    setVcfKeyword('');
+    const matched = vcfContacts.filter((c) =>
+      classNameSet.has(parseKoreanParentName(c.rawName).studentName),
+    );
+    setVcfSelectedIds(matched.map((c) => c.id));
+  };
+
   const applyVcfQuickKeyword = (kw: string) => {
+    setVcfMatchClassOnly(false);
     setVcfKeyword(kw);
     const terms = kw
       .split(',')
@@ -263,13 +314,7 @@ export default function StudentsTab({
         showNotice('err', '휴대폰에서 불러올 연락처가 없습니다.');
         return;
       }
-      setVcfContacts(parsed);
-      const defaultTerms = DEFAULT_VCF_KEYWORD.split(',').map((t) => t.trim().toLowerCase());
-      const matched = parsed.filter((c) =>
-        defaultTerms.some((t) => c.rawName.toLowerCase().includes(t)),
-      );
-      setVcfKeyword(DEFAULT_VCF_KEYWORD);
-      setVcfSelectedIds(matched.map((c) => c.id));
+      openVcfWithParsed(parsed);
       setVcfModalOpen(true);
     } catch (err) {
       showNotice(
@@ -300,6 +345,7 @@ export default function StudentsTab({
   // Manual student modal
   const openAddStudent = () => {
     setEditingStudent(null);
+    setStuNumber('');
     setStuName('');
     setStuPhone('');
     setMomPhone('');
@@ -310,6 +356,7 @@ export default function StudentsTab({
 
   const openEditStudent = (stu: Student) => {
     setEditingStudent(stu);
+    setStuNumber(stu.studentNumber ? String(stu.studentNumber) : '');
     setStuName(stu.name);
     setStuPhone(stu.studentPhone || '');
     setMomPhone(stu.momPhone);
@@ -323,6 +370,8 @@ export default function StudentsTab({
       showNotice('err', '학생 이름을 입력해 주세요.');
       return;
     }
+    const parsedNum = parseInt(stuNumber.trim(), 10);
+    const validNum = Number.isFinite(parsedNum) && parsedNum > 0 ? parsedNum : undefined;
     const formattedStu = stuPhone.trim() ? formatPhoneDisplay(stuPhone) : '';
     const formattedMom = momPhone.trim() ? formatPhoneDisplay(momPhone) : '';
     const formattedDad = dadPhone.trim() ? formatPhoneDisplay(dadPhone) : '';
@@ -333,6 +382,7 @@ export default function StudentsTab({
           s.id === editingStudent.id
             ? {
                 ...s,
+                studentNumber: validNum,
                 name: stuName.trim(),
                 studentPhone: formattedStu,
                 momPhone: formattedMom,
@@ -348,6 +398,7 @@ export default function StudentsTab({
         {
           id: createId('stu'),
           classId: activeClassId,
+          studentNumber: validNum,
           name: stuName.trim(),
           studentPhone: formattedStu,
           momPhone: formattedMom,
@@ -657,7 +708,7 @@ export default function StudentsTab({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-xs tabular-nums text-[#A8A29E]">
-                          {String(idx + 1).padStart(2, '0')}
+                          {String(classNumberMap.get(stu.id) ?? idx + 1).padStart(2, '0')}
                         </span>
                         <span className="text-sm font-bold text-[#1F1D1A]">{stu.name}</span>
                         {stu.memo && (
@@ -726,17 +777,33 @@ export default function StudentsTab({
             </div>
 
             <div className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-bold text-[#57534E]">
-                  학생 이름 *
-                </label>
-                <input
-                  type="text"
-                  value={stuName}
-                  onChange={(e) => setStuName(e.target.value)}
-                  placeholder="예: 김철수"
-                  className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2.5 text-sm text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
-                />
+              <div className="grid grid-cols-[84px_1fr] gap-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-[#57534E]">
+                    번호 (선택)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={stuNumber}
+                    onChange={(e) => setStuNumber(e.target.value)}
+                    placeholder="자동"
+                    className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2.5 font-mono text-sm text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-[#57534E]">
+                    학생 이름 *
+                  </label>
+                  <input
+                    type="text"
+                    value={stuName}
+                    onChange={(e) => setStuName(e.target.value)}
+                    placeholder="예: 홍길동"
+                    className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2.5 text-sm text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
+                  />
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-bold text-[#1F513F]">
@@ -866,13 +933,29 @@ export default function StudentsTab({
                     <input
                       type="text"
                       value={vcfKeyword}
-                      onChange={(e) => setVcfKeyword(e.target.value)}
+                      onChange={(e) => {
+                        setVcfMatchClassOnly(false);
+                        setVcfKeyword(e.target.value);
+                      }}
                       placeholder="포함할 단어 입력 (쉼표로 여러 개: 어머니, 아버지)"
                       className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] py-2 pr-3 pl-9 text-xs text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
                     />
                   </div>
 
                   <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+                    {classNameSet.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={applyVcfClassMatch}
+                        className={`shrink-0 rounded px-2.5 py-1 text-[11px] font-bold ${
+                          vcfMatchClassOnly
+                            ? 'bg-[#1F513F] text-[#FFFBF2]'
+                            : 'border border-[#1F513F]/40 bg-[#E8F3EE] text-[#1F513F]'
+                        }`}
+                      >
+                        우리 반 자동 매칭
+                      </button>
+                    )}
                     {[
                       { label: '기본 (부모·학생)', kw: DEFAULT_VCF_KEYWORD },
                       { label: '어머니·아버지', kw: '어머니, 아버지' },
@@ -884,7 +967,7 @@ export default function StudentsTab({
                         type="button"
                         onClick={() => applyVcfQuickKeyword(preset.kw)}
                         className={`shrink-0 rounded px-2.5 py-1 text-[11px] font-bold ${
-                          vcfKeyword === preset.kw
+                          !vcfMatchClassOnly && vcfKeyword === preset.kw
                             ? 'bg-[#1F1D1A] text-[#F7F3EB]'
                             : 'border border-[#DDD4BF] bg-[#FFFDF9] text-[#57534E]'
                         }`}
@@ -1011,15 +1094,15 @@ export default function StudentsTab({
             </div>
 
             <p className="mb-2 text-xs leading-relaxed text-[#57534E]">
-              <strong>이름, 엄마번호, 아빠번호</strong> 또는{' '}
-              <strong>이름, 학생번호, 엄마번호, 아빠번호</strong> 순서로 붙여넣으세요. (쉼표·탭 구분)
+              <strong>이름만</strong> 또는 <strong>번호, 이름</strong>으로 출석부를 먼저 등록하거나,{' '}
+              <strong>이름, 학생, 엄마, 아빠 번호</strong>를 함께 붙여넣으세요. (쉼표·탭 구분)
             </p>
             <textarea
               value={csvText}
               onChange={(e) => setCsvText(e.target.value)}
               rows={6}
               placeholder={
-                '김철수, 010-0000-1111, 010-1111-2222, 010-3333-4444\n이영희, 010-5555-6666, 010-7777-8888\n박민수 모, 010-9999-0000'
+                '1, 홍길동\n2, 김영희\n김철수, 010-0000-1111, 010-1111-2222, 010-3333-4444'
               }
               className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] p-3 font-mono text-xs text-[#1F1D1A] focus:border-[#1F513F] focus:outline-none"
             />

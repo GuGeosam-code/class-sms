@@ -28,10 +28,12 @@ import type {
   Student,
 } from '../types';
 import {
+  buildClassNumberMap,
   cleanStudentDisplayName,
   createId,
   getLocalDateKey,
   renderTemplate,
+  sortClassStudents,
 } from '../lib/storage';
 import {
   checkNativeSmsPermission,
@@ -407,11 +409,13 @@ export default function SendTab({
   );
 
   const classStudents = useMemo(
-    () =>
-      students
-        .filter((s) => s.classId === activeClassId)
-        .sort((a, b) => a.name.localeCompare(b.name, 'ko')),
+    () => sortClassStudents(students.filter((s) => s.classId === activeClassId)),
     [students, activeClassId],
+  );
+
+  const classNumberMap = useMemo(
+    () => buildClassNumberMap(classStudents),
+    [classStudents],
   );
 
   const hasValidPhoneForMode = (stu: Student): boolean => {
@@ -943,7 +947,7 @@ export default function SendTab({
             {visibleStudents.map((stu, idx) => {
               const selected = selectedStudentIds.includes(stu.id);
               const sentToday = sentTodaySet.has(stu.id);
-              const numLabel = String(idx + 1).padStart(2, '0');
+              const numLabel = String(classNumberMap.get(stu.id) ?? idx + 1).padStart(2, '0');
               const subLabel = isStudentMode
                 ? '본인'
                 : isBothMode

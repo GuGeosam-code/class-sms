@@ -9,6 +9,7 @@ export type RecipientRole = 'mom' | 'dad' | 'student';
 export interface Student {
   id: string;
   classId: string;
+  studentNumber?: number; // Optional fixed attendance number (출석번호)
   name: string;
   studentPhone?: string;
   momPhone: string;
