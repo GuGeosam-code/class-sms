@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { ClassGroup, CollectionItem, SendAudience, Student } from '../types';
 import { cleanStudentDisplayName, createId } from '../lib/storage';
+import { copyTextNative } from '../lib/sms';
 import { useKeyboardOpen } from '../lib/useKeyboardOpen';
 
 interface ChecklistTabProps {
@@ -307,12 +308,32 @@ export default function ChecklistTab({
     return lines.join('\n');
   }, [activeItem, activeClass, unsubmittedStudents.length, unsubmittedListText]);
 
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      if (memoStudent) {
+        e.preventDefault();
+        setMemoStudent(null);
+      } else if (sendChoiceOpen) {
+        e.preventDefault();
+        setSendChoiceOpen(false);
+      } else if (copyOpen) {
+        e.preventDefault();
+        setCopyOpen(false);
+      } else if (createOpen) {
+        e.preventDefault();
+        setCreateOpen(false);
+      }
+    };
+    window.addEventListener('app-back', onBack);
+    return () => window.removeEventListener('app-back', onBack);
+  }, [memoStudent, sendChoiceOpen, copyOpen, createOpen]);
+
   const copyToClipboard = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextNative(text);
+    if (ok) {
       showToast(`${label} 복사 완료!`);
       setCopyOpen(false);
-    } catch {
+    } else {
       window.prompt('아래 내용을 복사해 주세요:', text);
     }
   };

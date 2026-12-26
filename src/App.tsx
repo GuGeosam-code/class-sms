@@ -86,6 +86,33 @@ export default function App() {
   useEffect(() => saveLogs(logs), [logs]);
   useEffect(() => saveCollections(collections), [collections]);
 
+  // Register Android hardware/gesture Back button handler
+  useEffect(() => {
+    const win = window as Window & { __handleAndroidBack?: () => 'handled' | 'exit' };
+    win.__handleAndroidBack = () => {
+      // 1. Give any open modal a chance to close first
+      const ev = new CustomEvent('app-back', { cancelable: true });
+      window.dispatchEvent(ev);
+      if (ev.defaultPrevented) {
+        return 'handled';
+      }
+      // 2. Navigate back from Settings sub-pages
+      if (activeTab === 'students' || activeTab === 'templates') {
+        setActiveTab('settings');
+        return 'handled';
+      }
+      // 3. Navigate back to primary Send tab from other tabs
+      if (activeTab !== 'send') {
+        setActiveTab('send');
+        return 'handled';
+      }
+      return 'exit';
+    };
+    return () => {
+      delete win.__handleAndroidBack;
+    };
+  }, [activeTab]);
+
   const handleAddLog = (entry: SendLogEntry) => {
     setLogs((prev) => [entry, ...prev]);
   };

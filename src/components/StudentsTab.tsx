@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ClipboardPaste,
@@ -67,6 +67,27 @@ export default function StudentsTab({
   // Bulk select & delete mode for student list
   const [selectMode, setSelectMode] = useState(false);
   const [selectedDeleteIds, setSelectedDeleteIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      if (studentModalOpen) {
+        e.preventDefault();
+        setStudentModalOpen(false);
+      } else if (vcfModalOpen) {
+        e.preventDefault();
+        setVcfModalOpen(false);
+      } else if (csvModalOpen) {
+        e.preventDefault();
+        setCsvModalOpen(false);
+      } else if (selectMode) {
+        e.preventDefault();
+        setSelectMode(false);
+        setSelectedDeleteIds([]);
+      }
+    };
+    window.addEventListener('app-back', onBack);
+    return () => window.removeEventListener('app-back', onBack);
+  }, [studentModalOpen, vcfModalOpen, csvModalOpen, selectMode]);
 
   const filteredVcfContacts = useMemo(() => {
     const terms = vcfKeyword

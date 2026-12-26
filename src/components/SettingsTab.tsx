@@ -14,7 +14,9 @@ import {
 import type { AppDataBackup, GatewaySettings } from '../types';
 import {
   checkNativeSmsPermission,
+  exportBackupNative,
   openNativeAppSettings,
+  requestNativePhoneStatePermission,
   requestNativeSmsPermission,
   sendSingleSms,
 } from '../lib/sms';
@@ -87,15 +89,15 @@ export default function SettingsTab({
     );
   };
 
-  const handleDownloadBackup = () => {
+  const handleDownloadBackup = async () => {
     const json = onExportBackup();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `학급문자_백업_${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const filename = `학급문자_백업_${new Date().toISOString().slice(0, 10)}.json`;
+    const res = await exportBackupNative(filename, json);
+    if (res.ok) {
+      window.alert(`백업 파일 저장 완료!\n위치: ${res.location || filename}`);
+    } else {
+      window.alert(res.error || '백업 파일 저장에 실패했습니다.');
+    }
   };
 
   const handleUploadBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -258,12 +260,16 @@ export default function SettingsTab({
             </label>
             <select
               value={settings.simNumber}
-              onChange={(e) =>
+              onChange={(e) => {
+                const nextSim = Number(e.target.value) as 0 | 1 | 2;
                 onChangeSettings({
                   ...settings,
-                  simNumber: Number(e.target.value) as 0 | 1 | 2,
-                })
-              }
+                  simNumber: nextSim,
+                });
+                if (nextSim === 1 || nextSim === 2) {
+                  requestNativePhoneStatePermission();
+                }
+              }}
               className="w-full rounded-lg border border-[#DDD4BF] bg-[#F7F3EB] px-3 py-2.5 text-sm text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
             >
               <option value={0}>폰 기본 설정</option>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Edit3, Plus, Trash2, X } from 'lucide-react';
 import type { MessageTemplate, SendAudience } from '../types';
 import { createId, renderTemplate } from '../lib/storage';
@@ -21,6 +21,17 @@ export default function TemplatesTab({
   const [editing, setEditing] = useState<MessageTemplate | null>(null);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      if (modalOpen) {
+        e.preventDefault();
+        setModalOpen(false);
+      }
+    };
+    window.addEventListener('app-back', onBack);
+    return () => window.removeEventListener('app-back', onBack);
+  }, [modalOpen]);
 
   const isStudent = audience === 'student';
 

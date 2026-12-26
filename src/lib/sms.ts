@@ -5,7 +5,14 @@ import { cleanPhoneDigits } from './phone';
 interface NativeSmsPluginInterface {
   checkSmsPermission(): Promise<{ granted: boolean }>;
   requestSmsPermission(): Promise<{ granted: boolean }>;
+  requestPhoneStatePermission(): Promise<{ granted: boolean }>;
   openAppSettings(): Promise<void>;
+  copyText(options: { text: string }): Promise<{ ok: boolean }>;
+  dialPhone(options: { phone: string }): Promise<void>;
+  exportBackupFile(options: {
+    filename: string;
+    content: string;
+  }): Promise<{ ok: boolean; location?: string }>;
   sendSms(options: {
     phone: string;
     message: string;
@@ -40,12 +47,85 @@ export async function requestNativeSmsPermission(): Promise<boolean> {
   }
 }
 
+export async function requestNativePhoneStatePermission(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    const res = await NativeSms.requestPhoneStatePermission();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
 export async function openNativeAppSettings(): Promise<void> {
   if (!isNativeApp()) return;
   try {
     await NativeSms.openAppSettings();
   } catch {
     // Ignore
+  }
+}
+
+export async function copyTextNative(text: string): Promise<boolean> {
+  if (isNativeApp()) {
+    try {
+      await NativeSms.copyText({ text });
+      return true;
+    } catch {
+      // Fall through to navigator.clipboard
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function dialPhoneNative(phone: string): Promise<void> {
+  const digits = cleanPhoneDigits(phone);
+  if (!digits) return;
+  if (isNativeApp()) {
+    try {
+      await NativeSms.dialPhone({ phone: digits });
+      return;
+    } catch {
+      // Fallback
+    }
+  }
+  window.location.href = `tel:${digits}`;
+}
+
+export async function exportBackupNative(
+  filename: string,
+  content: string,
+): Promise<{ ok: boolean; location?: string; error?: string }> {
+  if (isNativeApp()) {
+    try {
+      const res = await NativeSms.exportBackupFile({ filename, content });
+      return { ok: true, location: res.location || filename };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : '백업 파일 저장에 실패했습니다.',
+      };
+    }
+  }
+  try {
+    const blob = new Blob([content], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    return { ok: true, location: filename };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : '백업 파일 저장에 실패했습니다.',
+    };
   }
 }
 

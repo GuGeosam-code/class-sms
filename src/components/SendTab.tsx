@@ -29,8 +29,7 @@ import {
   getLocalDateKey,
   renderTemplate,
 } from '../lib/storage';
-import { cleanPhoneDigits } from '../lib/phone';
-import { sendSingleSms, sleep } from '../lib/sms';
+import { dialPhoneNative, sendSingleSms, sleep } from '../lib/sms';
 import { useKeyboardOpen } from '../lib/useKeyboardOpen';
 
 export interface SendPrefillRequest {
@@ -192,6 +191,27 @@ export default function SendTab({
   const [isSending, setIsSending] = useState(false);
   const [progressOpen, setProgressOpen] = useState(false);
   const keyboardOpen = useKeyboardOpen();
+
+  // Handle Android Back button to close modals cleanly
+  useEffect(() => {
+    const onBack = (e: Event) => {
+      if (quickCallStudent) {
+        e.preventDefault();
+        setQuickCallStudent(null);
+      } else if (confirmOpen) {
+        e.preventDefault();
+        setConfirmOpen(false);
+      } else if (progressOpen) {
+        e.preventDefault();
+        if (!isSending) {
+          setProgressOpen(false);
+          setSelectedStudentIds([]);
+        }
+      }
+    };
+    window.addEventListener('app-back', onBack);
+    return () => window.removeEventListener('app-back', onBack);
+  }, [quickCallStudent, confirmOpen, progressOpen, isSending]);
 
   // Drag-to-reorder template chips (supports Android touch via 240ms long-press + desktop drag)
   const [draggingTplId, setDraggingTplId] = useState<string | null>(null);
@@ -1149,8 +1169,9 @@ export default function SendTab({
 
             <div className="space-y-2">
               {quickCallStudent.studentPhone && (
-                <a
-                  href={`tel:${cleanPhoneDigits(quickCallStudent.studentPhone)}`}
+                <button
+                  type="button"
+                  onClick={() => dialPhoneNative(quickCallStudent.studentPhone!)}
                   className="flex w-full items-center justify-between rounded-lg bg-[#1F513F] px-4 py-3 text-sm font-bold text-[#FFFBF2] transition active:scale-[0.99]"
                 >
                   <span className="inline-flex items-center gap-2">
@@ -1159,31 +1180,33 @@ export default function SendTab({
                   <span className="font-mono text-xs opacity-90">
                     {quickCallStudent.studentPhone}
                   </span>
-                </a>
+                </button>
               )}
 
               {quickCallStudent.momPhone && (
-                <a
-                  href={`tel:${cleanPhoneDigits(quickCallStudent.momPhone)}`}
+                <button
+                  type="button"
+                  onClick={() => dialPhoneNative(quickCallStudent.momPhone)}
                   className="flex w-full items-center justify-between rounded-lg bg-[#B45309] px-4 py-3 text-sm font-bold text-[#FFFBF2] transition active:scale-[0.99]"
                 >
                   <span className="inline-flex items-center gap-2">
                     <Phone className="h-4 w-4" /> 어머니에게 전화
                   </span>
                   <span className="font-mono text-xs opacity-90">{quickCallStudent.momPhone}</span>
-                </a>
+                </button>
               )}
 
               {quickCallStudent.dadPhone && (
-                <a
-                  href={`tel:${cleanPhoneDigits(quickCallStudent.dadPhone)}`}
+                <button
+                  type="button"
+                  onClick={() => dialPhoneNative(quickCallStudent.dadPhone)}
                   className="flex w-full items-center justify-between rounded-lg bg-[#1F1D1A] px-4 py-3 text-sm font-bold text-[#F7F3EB] transition active:scale-[0.99]"
                 >
                   <span className="inline-flex items-center gap-2">
                     <Phone className="h-4 w-4" /> 아버지에게 전화
                   </span>
                   <span className="font-mono text-xs opacity-90">{quickCallStudent.dadPhone}</span>
-                </a>
+                </button>
               )}
 
               <button

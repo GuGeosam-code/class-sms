@@ -5,19 +5,27 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.ContactsContract;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.telephony.SmsManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
+
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -29,6 +37,10 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -83,6 +95,25 @@ public class NativeSmsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void requestPhoneStatePermission(PluginCall call) {
+        if (getPermissionState("phoneState") == PermissionState.GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("phoneState", call, "phoneStatePermissionCallback");
+    }
+
+    @PermissionCallback
+    private void phoneStatePermissionCallback(PluginCall call) {
+        boolean granted = getPermissionState("phoneState") == PermissionState.GRANTED;
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void openAppSettings(PluginCall call) {
         try {
             Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
@@ -96,9 +127,127 @@ public class NativeSmsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void copyText(PluginCall call) {
+        String text = call.getString("text");
+        if (text == null) {
+            call.reject("복사할 내용이 없습니다.");
+            return;
+        }
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                ClipboardManager clipboard =
+                    (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("학급 문자", text));
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    call.resolve(ret);
+                } else {
+                    call.reject("클립보드를 사용할 수 없습니다.");
+                }
+            } catch (Exception ex) {
+                call.reject("복사 실패: " + ex.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void dialPhone(PluginCall call) {
+        String phone = call.getString("phone");
+        if (phone == null || phone.trim().isEmpty()) {
+            call.reject("전화번호가 비어 있습니다.");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_DIAL);
+            intent.setData(Uri.parse("tel:" + phone.trim()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception ex) {
+            call.reject("전화 앱을 열지 못했습니다: " + ex.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void exportBackupFile(PluginCall call) {
+        String filename = call.getString("filename", "class_sms_backup.json");
+        String content = call.getString("content");
+        if (content == null || content.isEmpty()) {
+            call.reject("저장할 백업 데이터가 비어 있습니다.");
+            return;
+        }
+
+        new Thread(() -> {
+            Context context = getContext();
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+
+            // Android 10+ (API 29+): Save directly to Downloads via MediaStore (zero extra permissions)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+                    values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    ContentResolver resolver = context.getContentResolver();
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri != null) {
+                        try (OutputStream out = resolver.openOutputStream(uri)) {
+                            if (out != null) {
+                                out.write(bytes);
+                                out.flush();
+                            }
+                        }
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("location", "다운로드/" + filename);
+                        call.resolve(ret);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    // Fall back to FileProvider share sheet below
+                }
+            }
+
+            // Fallback (Android 8~9 or MediaStore failure): write to cache & open Android share sheet
+            try {
+                File outFile = new File(context.getCacheDir(), filename);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                Uri contentUri = FileProvider.getUriForFile(
+                    context,
+                    context.getPackageName() + ".fileprovider",
+                    outFile
+                );
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType("application/json");
+                share.putExtra(Intent.EXTRA_STREAM, contentUri);
+                share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                Intent chooser = Intent.createChooser(share, "백업 파일 저장 또는 공유");
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(chooser);
+
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("location", "공유 창으로 내보냄");
+                call.resolve(ret);
+            } catch (Exception ex) {
+                call.reject("백업 파일 저장 실패: " + ex.getMessage());
+            }
+        }).start();
+    }
+
+    @PluginMethod
     public void sendSms(PluginCall call) {
         if (getPermissionState("sms") != PermissionState.GRANTED) {
             requestPermissionForAlias("sms", call, "sendSmsAfterPermission");
+            return;
+        }
+        int simNumber = call.getInt("simNumber", 0);
+        if ((simNumber == 1 || simNumber == 2) && getPermissionState("phoneState") != PermissionState.GRANTED) {
+            requestPermissionForAlias("phoneState", call, "sendSmsAfterPhoneState");
             return;
         }
         performSendSms(call);
@@ -110,6 +259,17 @@ public class NativeSmsPlugin extends Plugin {
             call.reject("문자 발송 권한이 허용되지 않았습니다. 앱 설정에서 SMS 권한을 허용해 주세요.");
             return;
         }
+        int simNumber = call.getInt("simNumber", 0);
+        if ((simNumber == 1 || simNumber == 2) && getPermissionState("phoneState") != PermissionState.GRANTED) {
+            requestPermissionForAlias("phoneState", call, "sendSmsAfterPhoneState");
+            return;
+        }
+        performSendSms(call);
+    }
+
+    @PermissionCallback
+    private void sendSmsAfterPhoneState(PluginCall call) {
+        // Proceed even if phoneState was denied (will gracefully fall back to default SIM)
         performSendSms(call);
     }
 
@@ -206,7 +366,6 @@ public class NativeSmsPlugin extends Plugin {
                 appContext.registerReceiver(sentReceiver, filter);
             }
 
-            // Safety timeout (15s) in case carrier does not emit sent broadcast promptly
             timeoutHandler.postDelayed(() -> {
                 if (!completed.compareAndSet(false, true)) return;
                 try {
@@ -227,7 +386,6 @@ public class NativeSmsPlugin extends Plugin {
             } else {
                 ArrayList<PendingIntent> sentIntents = new ArrayList<>();
                 for (int i = 0; i < parts.size(); i++) {
-                    // Attach broadcast to the last part so we resolve when the full multipart SMS finishes
                     if (i == parts.size() - 1) {
                         sentIntents.add(PendingIntent.getBroadcast(appContext, i, sentIntent, flags));
                     } else {
