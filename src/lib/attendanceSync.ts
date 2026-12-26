@@ -348,6 +348,13 @@ export async function fetchAttendanceFromGoogleSheet(
       const statusLabel = (row[4] || '').trim();
       const statusCode = (row[5] || '').trim();
       if (!statusCode || statusCode === 'attendance') continue;
+      // Exclude pre-approved excused attendance (인정 결석/지각/조퇴/결과), keeping 미인정/질병/기타
+      if (
+        statusCode.toLowerCase().startsWith('excused_') ||
+        (statusLabel.includes('인정') && !statusLabel.includes('미인정'))
+      ) {
+        continue;
+      }
       const period = (row[6] || '').trim() || undefined;
       const note = (row[7] || '').trim() || undefined;
       entries.push({
