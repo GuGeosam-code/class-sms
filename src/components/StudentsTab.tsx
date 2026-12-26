@@ -371,10 +371,14 @@ export default function StudentsTab({
   };
 
   const toggleSelectAllForDelete = () => {
-    const classIds = classStudents.map((s) => s.id);
+    const visibleIds = displayedClassStudents.map((s) => s.id);
     const allSelected =
-      classIds.length > 0 && classIds.every((id) => selectedDeleteIds.includes(id));
-    setSelectedDeleteIds(allSelected ? [] : classIds);
+      visibleIds.length > 0 && visibleIds.every((id) => selectedDeleteIds.includes(id));
+    if (allSelected) {
+      setSelectedDeleteIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedDeleteIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
   };
 
   const handleBulkDelete = () => {
@@ -573,7 +577,8 @@ export default function StudentsTab({
                     onClick={toggleSelectAllForDelete}
                     className="font-bold text-[#57534E] hover:underline"
                   >
-                    {classStudents.every((s) => selectedDeleteIds.includes(s.id))
+                    {displayedClassStudents.length > 0 &&
+                    displayedClassStudents.every((s) => selectedDeleteIds.includes(s.id))
                       ? '전체 해제'
                       : '전체 선택'}
                   </button>
