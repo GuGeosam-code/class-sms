@@ -179,6 +179,18 @@ export async function sendSingleSms(
   }
 }
 
+/**
+ * Calculates Korean SMS/LMS byte length (ASCII = 1 byte, Hangul/Unicode = 2 bytes).
+ * Standard Korean carrier threshold: <= 90 bytes = SMS, > 90 bytes = LMS.
+ */
+export function getSmsByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    bytes += text.charCodeAt(i) > 0x7f ? 2 : 1;
+  }
+  return bytes;
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

@@ -376,6 +376,8 @@ export default function SettingsTab({
           </span>
         </button>
       )}
+
+      <p className="pt-1 text-center font-mono text-[11px] text-[#A8A29E]">학급 문자 v1.1</p>
     </div>
   );
 }

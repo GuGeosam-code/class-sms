@@ -4,6 +4,8 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   History,
   Loader2,
@@ -11,6 +13,8 @@ import {
   Phone,
   RefreshCw,
   Send,
+  Settings2,
+  Smartphone,
   Users,
   X,
 } from 'lucide-react';
@@ -29,7 +33,15 @@ import {
   getLocalDateKey,
   renderTemplate,
 } from '../lib/storage';
-import { dialPhoneNative, sendSingleSms, sleep } from '../lib/sms';
+import {
+  checkNativeSmsPermission,
+  dialPhoneNative,
+  getSmsByteLength,
+  openNativeAppSettings,
+  requestNativeSmsPermission,
+  sendSingleSms,
+  sleep,
+} from '../lib/sms';
 import { useKeyboardOpen } from '../lib/useKeyboardOpen';
 
 export interface SendPrefillRequest {
@@ -102,8 +114,34 @@ export default function SendTab({
   // Apply handoff prefill from ChecklistTab (수합체크 -> 미제출 N명 문자 보내기)
   useEffect(() => {
     if (!prefillRequest) return;
+    const targetHasPhone = (stu: Student) => {
+      if (prefillRequest.audience === 'student') return Boolean(stu.studentPhone?.trim());
+      if (prefillRequest.audience === 'both') {
+        return Boolean(
+          stu.studentPhone?.trim() || stu.momPhone?.trim() || stu.dadPhone?.trim(),
+        );
+      }
+      return Boolean(stu.momPhone?.trim() || stu.dadPhone?.trim());
+    };
+
+    const requestedStudents = students.filter(
+      (s) => s.classId === activeClassId && prefillRequest.studentIds.includes(s.id),
+    );
+    const validIds = requestedStudents.filter(targetHasPhone).map((s) => s.id);
+    const missingNames = requestedStudents
+      .filter((s) => !targetHasPhone(s))
+      .map((s) => cleanStudentDisplayName(s.name) || s.name);
+
+    if (missingNames.length > 0) {
+      setPrefillNotice(
+        `미제출 ${requestedStudents.length}명 중 ${validIds.length}명 선택됨 (번호 미등록: ${missingNames.join(', ')})`,
+      );
+    } else {
+      setPrefillNotice(null);
+    }
+
     setSelectedTemplateId(CUSTOM_TEMPLATE_ID);
-    setSelectedStudentIds(prefillRequest.studentIds);
+    setSelectedStudentIds(validIds);
     setLastCustomDraft((prev) => ({
       ...prev,
       [prefillRequest.audience]: prefillRequest.customBody,
@@ -113,8 +151,9 @@ export default function SendTab({
     setNewTemplateTitle('');
     setStudentNotes({});
     setNotesExpanded(false);
+    setPreviewIdx(0);
     onClearPrefill?.();
-  }, [prefillRequest, onClearPrefill]);
+  }, [prefillRequest, onClearPrefill, students, activeClassId]);
 
   // Confirmation modal state
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -132,6 +171,23 @@ export default function SendTab({
   const [newTemplateTitle, setNewTemplateTitle] = useState('');
   const [studentNotes, setStudentNotes] = useState<Record<string, string>>({});
   const [notesExpanded, setNotesExpanded] = useState(false);
+  const [previewIdx, setPreviewIdx] = useState(0);
+  const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
+  const [smsPermGranted, setSmsPermGranted] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (students.length > 0) return;
+    const refresh = () => {
+      checkNativeSmsPermission().then(setSmsPermGranted);
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [students.length]);
 
   // Long-press quick call modal
   const [quickCallStudent, setQuickCallStudent] = useState<Student | null>(null);
@@ -553,6 +609,7 @@ export default function SendTab({
     setNewTemplateTitle('');
     setStudentNotes({});
     setNotesExpanded(/\{사유\}/.test(initialBody));
+    setPreviewIdx(0);
     setConfirmOpen(true);
   };
 
@@ -688,6 +745,20 @@ export default function SendTab({
         </button>
       </div>
 
+      {/* Missing-phone notice banner after handoff from 수합체크 */}
+      {prefillNotice && (
+        <div className="flex items-start justify-between gap-2 rounded-lg border border-[#E0C8A4] bg-[#FBF4E6] px-3 py-2 text-xs text-[#7C3A0A]">
+          <span className="leading-relaxed font-medium">{prefillNotice}</span>
+          <button
+            type="button"
+            onClick={() => setPrefillNotice(null)}
+            className="shrink-0 rounded p-0.5 text-[#9A3412] hover:bg-[#F4E6CE]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Template strip: 직접 입력 on the far left; long-press & drag chips to reorder */}
       <div className="-mx-4 border-y border-[#E5DEC9] bg-[#F1EADD] px-4 py-2.5">
         <div
@@ -788,26 +859,85 @@ export default function SendTab({
         </div>
 
         {visibleStudents.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D6CEBC] bg-[#FFFDF9] px-4 py-12 text-center">
-            <Users className="mb-2 h-8 w-8 text-[#B7AE9B]" />
-            <p className="text-sm font-bold text-[#1F1D1A]">
-              {classStudents.length === 0
-                ? '등록된 학생이 없습니다'
-                : isStudentMode
+          classStudents.length === 0 ? (
+            <div className="rounded-xl border border-[#DDD4BF] bg-[#FFFDF9] p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Smartphone className="h-5 w-5 text-[#B45309]" />
+                <h3 className="text-sm font-bold text-[#1F1D1A]">
+                  처음 시작하기 (2단계 빠른 설정)
+                </h3>
+              </div>
+
+              <div className="rounded-lg border border-[#E5DEC9] bg-[#F7F3EB] p-3 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#1F1D1A]">
+                    1단계. 문자(SMS) 발송 권한 허용
+                  </span>
+                  {smsPermGranted ? (
+                    <span className="font-bold text-[#1F513F]">완료 ✓</span>
+                  ) : (
+                    <span className="font-bold text-[#B45309]">필요</span>
+                  )}
+                </div>
+                {!smsPermGranted && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await requestNativeSmsPermission();
+                        setSmsPermGranted(ok);
+                      }}
+                      className="rounded-md bg-[#B45309] px-2.5 py-1.5 text-xs font-bold text-[#FFFBF2]"
+                    >
+                      권한 요청
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openNativeAppSettings}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#DDD4BF] bg-[#FFFDF9] px-2.5 py-1.5 text-xs font-bold text-[#57534E]"
+                    >
+                      <Settings2 className="h-3.5 w-3.5" /> 앱 정보 열기
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-lg border border-[#E5DEC9] bg-[#F7F3EB] p-3 text-xs space-y-2">
+                <p className="font-bold text-[#1F1D1A]">
+                  2단계. 폰 연락처에서 우리 반 불러오기
+                </p>
+                <p className="text-[#78716C]">
+                  어머니·아버지·학생 연락처를 한 번에 검색해 자동 정리합니다.
+                </p>
+                <button
+                  type="button"
+                  onClick={onGoToStudents}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1F513F] px-3.5 py-2 text-xs font-bold text-[#FFFBF2]"
+                >
+                  <Users className="h-3.5 w-3.5" /> 명단 불러오러 가기
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D6CEBC] bg-[#FFFDF9] px-4 py-12 text-center">
+              <Users className="mb-2 h-8 w-8 text-[#B7AE9B]" />
+              <p className="text-sm font-bold text-[#1F1D1A]">
+                {isStudentMode
                   ? '학생 본인 번호가 등록된 인원이 없습니다'
                   : '학부모 번호가 등록된 인원이 없습니다'}
-            </p>
-            <p className="mt-1 text-xs text-[#78716C]">
-              명단 탭에서 연락처 파일(.vcf)이나 폰 연락처로 번호를 추가해 보세요.
-            </p>
-            <button
-              type="button"
-              onClick={onGoToStudents}
-              className="mt-4 rounded-lg bg-[#1F1D1A] px-4 py-2 text-xs font-bold text-[#F7F3EB]"
-            >
-              명단 관리하러 가기
-            </button>
-          </div>
+              </p>
+              <p className="mt-1 text-xs text-[#78716C]">
+                설정 ➔ 반·학생 명단 관리에서 번호를 추가해 보세요.
+              </p>
+              <button
+                type="button"
+                onClick={onGoToStudents}
+                className="mt-4 rounded-lg bg-[#1F1D1A] px-4 py-2 text-xs font-bold text-[#F7F3EB]"
+              >
+                명단 관리하러 가기
+              </button>
+            </div>
+          )
         ) : (
           <div className="grid grid-cols-4 gap-1.5">
             {visibleStudents.map((stu, idx) => {
@@ -1099,22 +1229,71 @@ export default function SendTab({
               )}
             </div>
 
-            {selectedStudents[0] && draftBody.trim() && (
-              <div className="mt-3 rounded-lg border border-[#E5DEC9] bg-[#FFFDF9] p-3 text-xs leading-relaxed text-[#1F1D1A]">
-                <p className="mb-1 text-[11px] font-bold text-[#78716C]">
-                  실제 치환 미리보기 ({cleanStudentDisplayName(selectedStudents[0].name) || selectedStudents[0].name})
-                </p>
-                <p className="whitespace-pre-wrap">
-                  {renderTemplate(
-                    draftBody,
-                    selectedStudents[0].name,
-                    settings.teacherSignature,
-                    new Date(),
-                    studentNotes[selectedStudents[0].id],
-                  )}
-                </p>
-              </div>
-            )}
+            {selectedStudents.length > 0 && draftBody.trim() && (() => {
+              const safeIdx = Math.min(previewIdx, selectedStudents.length - 1);
+              const previewStu = selectedStudents[safeIdx];
+              const rendered = renderTemplate(
+                draftBody,
+                previewStu.name,
+                settings.teacherSignature,
+                new Date(),
+                studentNotes[previewStu.id],
+              );
+              const bytes = getSmsByteLength(rendered);
+              const isLms = bytes > 90;
+
+              return (
+                <div className="mt-3 rounded-lg border border-[#E5DEC9] bg-[#FFFDF9] p-3 text-xs leading-relaxed text-[#1F1D1A]">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#78716C]">
+                      실제 치환 미리보기 ({cleanStudentDisplayName(previewStu.name) || previewStu.name})
+                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`font-mono text-[10px] font-bold tabular-nums ${
+                          isLms ? 'text-[#B45309]' : 'text-[#78716C]'
+                        }`}
+                      >
+                        {bytes}/{isLms ? '2000B LMS' : '90B SMS'}
+                      </span>
+
+                      {selectedStudents.length > 1 && (
+                        <div className="inline-flex items-center gap-0.5 rounded border border-[#DDD4BF] bg-[#F7F3EB] px-1 py-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewIdx(
+                                (prev) =>
+                                  (prev - 1 + selectedStudents.length) % selectedStudents.length,
+                              )
+                            }
+                            className="p-0.5 text-[#57534E] hover:text-[#1F1D1A]"
+                            aria-label="이전 학생 미리보기"
+                          >
+                            <ChevronLeft className="h-3 w-3" />
+                          </button>
+                          <span className="font-mono text-[10px] font-bold text-[#1F1D1A] tabular-nums">
+                            {safeIdx + 1}/{selectedStudents.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewIdx((prev) => (prev + 1) % selectedStudents.length)
+                            }
+                            className="p-0.5 text-[#57534E] hover:text-[#1F1D1A]"
+                            aria-label="다음 학생 미리보기"
+                          >
+                            <ChevronRight className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <p className="whitespace-pre-wrap">{rendered}</p>
+                </div>
+              );
+            })()}
 
             <div className="mt-4 flex gap-2">
               <button

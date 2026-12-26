@@ -68,6 +68,10 @@ export default function StudentsTab({
   const [selectMode, setSelectMode] = useState(false);
   const [selectedDeleteIds, setSelectedDeleteIds] = useState<string[]>([]);
 
+  // Quick search & missing-phone filter
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [phoneFilter, setPhoneFilter] = useState<'all' | 'no_student' | 'no_parent'>('all');
+
   useEffect(() => {
     const onBack = (e: Event) => {
       if (studentModalOpen) {
@@ -108,6 +112,24 @@ export default function StudentsTab({
         .sort((a, b) => a.name.localeCompare(b.name, 'ko')),
     [students, activeClassId],
   );
+
+  const displayedClassStudents = useMemo(() => {
+    const q = rosterSearch.trim().toLowerCase();
+    return classStudents.filter((s) => {
+      if (phoneFilter === 'no_student' && s.studentPhone?.trim()) return false;
+      if (phoneFilter === 'no_parent' && (s.momPhone?.trim() || s.dadPhone?.trim())) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        (s.studentPhone || '').includes(q) ||
+        s.momPhone.includes(q) ||
+        s.dadPhone.includes(q) ||
+        (s.memo || '').toLowerCase().includes(q)
+      );
+    });
+  }, [classStudents, rosterSearch, phoneFilter]);
 
   const activeClass = classes.find((c) => c.id === activeClassId) || classes[0];
 
@@ -484,9 +506,62 @@ export default function StudentsTab({
 
       {/* Student list */}
       <div className="space-y-2">
+        {classStudents.length > 0 && (
+          <div className="space-y-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#8C8478]" />
+              <input
+                type="text"
+                value={rosterSearch}
+                onChange={(e) => setRosterSearch(e.target.value)}
+                placeholder="학생 이름·전화번호·메모 검색"
+                className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] py-2 pr-9 pl-9 text-xs text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
+              />
+              {rosterSearch && (
+                <button
+                  type="button"
+                  onClick={() => setRosterSearch('')}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-0.5 text-[#8C8478]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { key: 'all', label: `전체 ${classStudents.length}` },
+                  {
+                    key: 'no_student',
+                    label: `학생번호 없음 ${classStudents.filter((s) => !s.studentPhone?.trim()).length}`,
+                  },
+                  {
+                    key: 'no_parent',
+                    label: `학부모번호 없음 ${classStudents.filter((s) => !s.momPhone?.trim() && !s.dadPhone?.trim()).length}`,
+                  },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setPhoneFilter(item.key)}
+                  className={`rounded px-2.5 py-1 text-[11px] transition ${
+                    phoneFilter === item.key
+                      ? 'bg-[#1F1D1A] font-bold text-[#F7F3EB]'
+                      : 'border border-[#DDD4BF] bg-[#FFFDF9] font-medium text-[#78716C]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="flex items-center justify-between gap-2 px-0.5">
           <div className="text-xs font-bold text-[#78716C]">
-            {activeClass?.name} 명단 ({classStudents.length}명)
+            {activeClass?.name} 명단 ({displayedClassStudents.length}명)
           </div>
 
           {classStudents.length > 0 && (
@@ -545,9 +620,13 @@ export default function StudentsTab({
               ‘홍길동’, ‘홍길동어머니’, ‘홍길동아버지’가 한 학생 카드에 자동 병합됩니다.
             </span>
           </div>
+        ) : displayedClassStudents.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#D6CEBC] bg-[#FFFDF9] px-4 py-8 text-center text-xs text-[#78716C]">
+            조건에 맞는 학생이 없습니다.
+          </div>
         ) : (
           <div className="divide-y divide-[#E5DEC9] overflow-hidden rounded-xl border border-[#E5DEC9] bg-[#FFFDF9]">
-            {classStudents.map((stu, idx) => {
+            {displayedClassStudents.map((stu, idx) => {
               const checked = selectedDeleteIds.includes(stu.id);
               return (
                 <div

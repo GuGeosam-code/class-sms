@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Edit3, Plus, Trash2, X } from 'lucide-react';
 import type { MessageTemplate, SendAudience } from '../types';
 import { createId, renderTemplate } from '../lib/storage';
+import { getSmsByteLength } from '../lib/sms';
 
 interface TemplatesTabProps {
   templates: MessageTemplate[];
@@ -225,20 +226,32 @@ export default function TemplatesTab({
                 />
               </div>
 
-              {body.trim() && (
-                <div className="rounded-lg border border-[#E5DEC9] bg-[#FFFDF9] p-3 text-xs text-[#57534E]">
-                  <p
-                    className={`mb-1 text-[11px] font-bold ${
-                      isStudent ? 'text-[#1F513F]' : 'text-[#B45309]'
-                    }`}
-                  >
-                    치환 미리보기 (홍길동)
-                  </p>
-                  <p className="whitespace-pre-wrap">
-                    {renderTemplate(body, '홍길동', teacherSignature)}
-                  </p>
-                </div>
-              )}
+              {body.trim() && (() => {
+                const preview = renderTemplate(body, '홍길동', teacherSignature);
+                const bytes = getSmsByteLength(preview);
+                const isLms = bytes > 90;
+                return (
+                  <div className="rounded-lg border border-[#E5DEC9] bg-[#FFFDF9] p-3 text-xs text-[#57534E]">
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <p
+                        className={`text-[11px] font-bold ${
+                          isStudent ? 'text-[#1F513F]' : 'text-[#B45309]'
+                        }`}
+                      >
+                        치환 미리보기 (홍길동)
+                      </p>
+                      <span
+                        className={`font-mono text-[10px] font-bold tabular-nums ${
+                          isLms ? 'text-[#B45309]' : 'text-[#78716C]'
+                        }`}
+                      >
+                        {bytes}/{isLms ? '2000B LMS' : '90B SMS'}
+                      </span>
+                    </div>
+                    <p className="whitespace-pre-wrap">{preview}</p>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="mt-5 flex gap-2">
