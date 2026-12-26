@@ -37,13 +37,23 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -66,6 +76,202 @@ import java.util.concurrent.atomic.AtomicBoolean;
     }
 )
 public class NativeSmsPlugin extends Plugin {
+    private static final int OAUTH_LOOPBACK_PORT = 48291;
+    private static final Object OAUTH_LOCK = new Object();
+    private static ServerSocket activeOAuthServer = null;
+
+    @PluginMethod
+    public void consumePendingDeepLink(PluginCall call) {
+        String url = MainActivity.pendingDeepLink;
+        MainActivity.pendingDeepLink = null;
+        JSObject ret = new JSObject();
+        ret.put("url", url != null ? url : "");
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void startGoogleOAuth(PluginCall call) {
+        String clientId = call.getString("clientId", "").trim();
+        if (clientId.isEmpty()) {
+            call.reject("Google Client ID가 설정되지 않았습니다.");
+            return;
+        }
+        String scope = call.getString(
+            "scope",
+            "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+        );
+        String prompt = call.getString("prompt", "select_account");
+
+        new Thread(() -> {
+            AtomicBoolean completed = new AtomicBoolean(false);
+            ServerSocket server = null;
+            try {
+                synchronized (OAUTH_LOCK) {
+                    if (activeOAuthServer != null) {
+                        try {
+                            activeOAuthServer.close();
+                        } catch (Exception ignored) {}
+                        activeOAuthServer = null;
+                    }
+                    server = new ServerSocket();
+                    server.setReuseAddress(true);
+                    server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), OAUTH_LOOPBACK_PORT));
+                    server.setSoTimeout(180_000);
+                    activeOAuthServer = server;
+                }
+
+                String redirectUri = "http://localhost:" + OAUTH_LOOPBACK_PORT + "/callback";
+                String authUrl = "https://accounts.google.com/o/oauth2/v2/auth"
+                    + "?client_id=" + URLEncoder.encode(clientId, "UTF-8")
+                    + "&redirect_uri=" + URLEncoder.encode(redirectUri, "UTF-8")
+                    + "&response_type=token"
+                    + "&scope=" + URLEncoder.encode(scope, "UTF-8")
+                    + "&include_granted_scopes=true"
+                    + "&prompt=" + URLEncoder.encode(prompt, "UTF-8");
+
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    try {
+                        Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl));
+                        browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(browserIntent);
+                    } catch (Exception ex) {
+                        if (completed.compareAndSet(false, true)) {
+                            call.reject("브라우저를 열지 못했습니다: " + ex.getMessage());
+                        }
+                    }
+                });
+
+                final long deadline = System.currentTimeMillis() + 180_000L;
+                while (System.currentTimeMillis() < deadline && !server.isClosed()) {
+                    Socket client = server.accept();
+                    try {
+                        client.setSoTimeout(10_000);
+                        BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8)
+                        );
+                        String requestLine = reader.readLine();
+                        if (requestLine == null) {
+                            client.close();
+                            continue;
+                        }
+                        // Drain remaining HTTP headers
+                        String header;
+                        while ((header = reader.readLine()) != null && !header.isEmpty()) {
+                            // consume
+                        }
+
+                        String[] parts = requestLine.split(" ");
+                        String rawPath = parts.length >= 2 ? parts[1] : "/";
+
+                        if (rawPath.startsWith("/callback")) {
+                            String html = "<!doctype html><html lang=\"ko\"><head><meta charset=\"utf-8\">"
+                                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                                + "<title>학급 문자 로그인</title>"
+                                + "<style>body{font-family:sans-serif;background:#F7F3EB;color:#1F1D1A;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}"
+                                + ".box{background:#FFFDF9;border:1px solid #DDD4BF;border-radius:16px;padding:24px;max-width:340px;width:100%}"
+                                + "a{display:inline-block;margin-top:16px;background:#1F513F;color:#FFFBF2;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:700}</style>"
+                                + "</head><body><div class=\"box\"><h3 id=\"msg\">로그인 처리 중...</h3>"
+                                + "<p style=\"font-size:13px;color:#57534E\">잠시 후 학급 문자 앱으로 돌아갑니다.</p>"
+                                + "<a href=\"classsms://oauth-done\">학급 문자 앱으로 돌아가기</a></div>"
+                                + "<script>(function(){"
+                                + "var hash=(location.hash||'').replace(/^#/,'');"
+                                + "var qs=(location.search||'').replace(/^\\?/,'');"
+                                + "var payload=hash||qs;"
+                                + "fetch('/token?'+payload).then(function(){"
+                                + "document.getElementById('msg').textContent='로그인 완료!';"
+                                + "location.href='classsms://oauth-done';"
+                                + "}).catch(function(){location.href='classsms://oauth-done';});"
+                                + "})();</script></body></html>";
+                            writeHttpResponse(client, "200 OK", "text/html; charset=utf-8", html);
+                            client.close();
+                        } else if (rawPath.startsWith("/token")) {
+                            String query = "";
+                            int qIdx = rawPath.indexOf('?');
+                            if (qIdx >= 0 && qIdx + 1 < rawPath.length()) {
+                                query = rawPath.substring(qIdx + 1);
+                            }
+                            Map<String, String> params = parseQueryString(query);
+                            writeHttpResponse(client, "200 OK", "text/plain; charset=utf-8", "ok");
+                            client.close();
+
+                            String accessToken = params.get("access_token");
+                            String error = params.get("error");
+                            String errorDesc = params.get("error_description");
+                            String expiresInStr = params.get("expires_in");
+
+                            if (accessToken != null && !accessToken.isEmpty()) {
+                                int expiresIn = 3600;
+                                try {
+                                    if (expiresInStr != null) expiresIn = Integer.parseInt(expiresInStr);
+                                } catch (Exception ignored) {}
+                                if (completed.compareAndSet(false, true)) {
+                                    JSObject ret = new JSObject();
+                                    ret.put("accessToken", accessToken);
+                                    ret.put("expiresIn", expiresIn);
+                                    call.resolve(ret);
+                                }
+                            } else if (completed.compareAndSet(false, true)) {
+                                call.reject(errorDesc != null && !errorDesc.isEmpty()
+                                    ? errorDesc
+                                    : (error != null && !error.isEmpty() ? error : "구글 로그인이 취소되었습니다."));
+                            }
+                            break;
+                        } else {
+                            writeHttpResponse(client, "404 Not Found", "text/plain; charset=utf-8", "not found");
+                            client.close();
+                        }
+                    } catch (Exception ignored) {
+                        try {
+                            client.close();
+                        } catch (Exception ignored2) {}
+                    }
+                }
+            } catch (Exception ex) {
+                if (completed.compareAndSet(false, true)) {
+                    call.reject("구글 로그인 시간 초과 또는 오류: " + ex.getMessage());
+                }
+            } finally {
+                synchronized (OAUTH_LOCK) {
+                    if (server != null) {
+                        try {
+                            server.close();
+                        } catch (Exception ignored) {}
+                        if (activeOAuthServer == server) {
+                            activeOAuthServer = null;
+                        }
+                    }
+                }
+            }
+        }).start();
+    }
+
+    private static void writeHttpResponse(Socket client, String status, String contentType, String body) throws Exception {
+        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+        String headers = "HTTP/1.1 " + status + "\r\n"
+            + "Content-Type: " + contentType + "\r\n"
+            + "Content-Length: " + bodyBytes.length + "\r\n"
+            + "Connection: close\r\n\r\n";
+        OutputStream out = client.getOutputStream();
+        out.write(headers.getBytes(StandardCharsets.UTF_8));
+        out.write(bodyBytes);
+        out.flush();
+    }
+
+    private static Map<String, String> parseQueryString(String query) {
+        Map<String, String> map = new HashMap<>();
+        if (query == null || query.isEmpty()) return map;
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            try {
+                if (eq > 0) {
+                    String k = URLDecoder.decode(pair.substring(0, eq), "UTF-8");
+                    String v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8");
+                    map.put(k, v);
+                }
+            } catch (Exception ignored) {}
+        }
+        return map;
+    }
 
     @PluginMethod
     public void checkSmsPermission(PluginCall call) {

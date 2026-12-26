@@ -1,6 +1,8 @@
 package kr.classsms.app;
 
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.webkit.WebView;
@@ -12,14 +14,18 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private long lastBackPressMs = 0L;
+    public static volatile String pendingDeepLink = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(NativeSmsPlugin.class);
         super.onCreate(savedInstanceState);
+
+        handleDeepLinkIntent(getIntent());
 
         // Android 15+ (targetSdk 35/36) enforces edge-to-edge by default.
         // Apply exact system bar, display cutout & IME insets as native padding.
@@ -75,5 +81,34 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLinkIntent(intent);
+    }
+
+    private void handleDeepLinkIntent(Intent intent) {
+        if (intent == null) return;
+        if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        Uri uri = intent.getData();
+        if (uri == null || !"classsms".equalsIgnoreCase(uri.getScheme())) return;
+
+        // OAuth completion deep link simply brings the app back to the foreground
+        if ("oauth-done".equalsIgnoreCase(uri.getHost())) {
+            return;
+        }
+
+        String url = uri.toString();
+        pendingDeepLink = url;
+
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (webView != null) {
+            String js = "(window.__handleDeepLink && window.__handleDeepLink("
+                + JSONObject.quote(url) + "))";
+            webView.post(() -> webView.evaluateJavascript(js, null));
+        }
     }
 }

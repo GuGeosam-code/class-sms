@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ClipboardCheck,
@@ -17,6 +17,8 @@ import type {
   TabKey,
 } from './types';
 import {
+  cleanStudentDisplayName,
+  createId,
   exportBackup,
   loadClasses,
   loadCollections,
@@ -32,6 +34,12 @@ import {
   saveStudents,
   saveTemplates,
 } from './lib/storage';
+import { consumeNativeDeepLink } from './lib/sms';
+import {
+  matchStudentsByNumsAndNames,
+  parseClassSmsDeepLink,
+  type SheetStudentEntry,
+} from './lib/attendanceSync';
 import SendTab, { type SendPrefillRequest } from './components/SendTab';
 import ChecklistTab from './components/ChecklistTab';
 import StudentsTab from './components/StudentsTab';
@@ -79,12 +87,67 @@ export default function App() {
   const [collections, setCollections] = useState<CollectionItem[]>(() => loadCollections());
   const keyboardOpen = useKeyboardOpen();
 
+  const studentsRef = useRef(students);
+  const activeClassIdRef = useRef(activeClassId);
+  const audienceRef = useRef(audience);
+  studentsRef.current = students;
+  activeClassIdRef.current = activeClassId;
+  audienceRef.current = audience;
+
   useEffect(() => saveClasses(classes), [classes]);
   useEffect(() => saveStudents(students), [students]);
   useEffect(() => saveTemplates(templates), [templates]);
   useEffect(() => saveSettings(settings), [settings]);
   useEffect(() => saveLogs(logs), [logs]);
   useEffect(() => saveCollections(collections), [collections]);
+
+  // Handle incoming deep links (방법 A: classsms://send?nums=1,5&status=tardy&audience=parent)
+  useEffect(() => {
+    const processDeepLink = (rawUrl: string) => {
+      const parsed = parseClassSmsDeepLink(rawUrl);
+      if (!parsed) return;
+
+      const classStudents = studentsRef.current.filter(
+        (s) => s.classId === activeClassIdRef.current,
+      );
+      const matched = matchStudentsByNumsAndNames(
+        classStudents,
+        parsed.nums,
+        parsed.names,
+      );
+      const targetAudience = parsed.audience || audienceRef.current;
+
+      const studentNotes: Record<string, string> = {};
+      if (parsed.sharedNote) {
+        for (const s of matched) {
+          studentNotes[s.id] = parsed.sharedNote;
+        }
+      }
+
+      setAudience(targetAudience);
+      setSendPrefill({
+        audience: targetAudience,
+        studentIds: matched.map((s) => s.id),
+        customBody: parsed.customBody,
+        templateKeyword: parsed.templateKeyword,
+        studentNotes: Object.keys(studentNotes).length > 0 ? studentNotes : undefined,
+        bannerLabel: parsed.bannerLabel,
+        nonce: Date.now(),
+      });
+      setActiveTab('send');
+    };
+
+    const win = window as Window & { __handleDeepLink?: (url: string) => void };
+    win.__handleDeepLink = processDeepLink;
+
+    consumeNativeDeepLink().then((pending) => {
+      if (pending) processDeepLink(pending);
+    });
+
+    return () => {
+      delete win.__handleDeepLink;
+    };
+  }, []);
 
   // Register Android hardware/gesture Back button handler
   useEffect(() => {
@@ -276,6 +339,7 @@ export default function App() {
             logs={logs}
             onAddLog={handleAddLog}
             onGoToStudents={() => setActiveTab('students')}
+            onGoToSettings={() => setActiveTab('settings')}
             onViewStudentHistory={(studentName) => {
               setHistorySearch(studentName);
               setActiveTab('history');
@@ -342,6 +406,42 @@ export default function App() {
             templateCount={templates.length}
             onManageStudents={() => setActiveTab('students')}
             onManageTemplates={() => setActiveTab('templates')}
+            onImportSheetStudents={(entries: SheetStudentEntry[]) => {
+              let added = 0;
+              let updated = 0;
+              setStudents((prev) => {
+                const next = [...prev];
+                for (const entry of entries) {
+                  const cleanName = cleanStudentDisplayName(entry.name) || entry.name.trim();
+                  const idx = next.findIndex(
+                    (s) =>
+                      s.classId === activeClassId &&
+                      ((cleanStudentDisplayName(s.name) || s.name.trim()) === cleanName ||
+                        (s.studentNumber != null && s.studentNumber === entry.studentNumber)),
+                  );
+                  if (idx >= 0) {
+                    next[idx] = {
+                      ...next[idx],
+                      studentNumber: entry.studentNumber,
+                    };
+                    updated += 1;
+                  } else {
+                    next.push({
+                      id: createId('stu'),
+                      classId: activeClassId,
+                      studentNumber: entry.studentNumber,
+                      name: entry.name.trim(),
+                      studentPhone: '',
+                      momPhone: '',
+                      dadPhone: '',
+                    });
+                    added += 1;
+                  }
+                }
+                return next;
+              });
+              return { added, updated };
+            }}
             onChangeSettings={setSettings}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}

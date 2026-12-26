@@ -19,6 +19,12 @@ interface NativeSmsPluginInterface {
     simNumber?: number;
   }): Promise<{ ok: boolean }>;
   getContacts(): Promise<{ contacts: Array<{ rawName: string; phone: string }> }>;
+  consumePendingDeepLink(): Promise<{ url?: string }>;
+  startGoogleOAuth(options: {
+    clientId: string;
+    scope?: string;
+    prompt?: string;
+  }): Promise<{ accessToken: string; expiresIn?: number }>;
 }
 
 const NativeSms = registerPlugin<NativeSmsPluginInterface>('NativeSms');
@@ -137,6 +143,33 @@ export async function loadNativePhoneContacts(): Promise<
   }
   const res = await NativeSms.getContacts();
   return res.contacts || [];
+}
+
+export async function consumeNativeDeepLink(): Promise<string> {
+  if (!isNativeApp()) return '';
+  try {
+    const res = await NativeSms.consumePendingDeepLink();
+    return (res.url || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export async function startNativeGoogleOAuth(
+  clientId: string,
+  prompt: string = 'select_account',
+): Promise<{ accessToken: string; expiresIn: number }> {
+  if (!isNativeApp()) {
+    throw new Error('안드로이드 설치 앱(APK)에서 구글 로그인을 지원합니다.');
+  }
+  const res = await NativeSms.startGoogleOAuth({ clientId, prompt });
+  if (!res.accessToken) {
+    throw new Error('구글 인증 토큰을 받지 못했습니다.');
+  }
+  return {
+    accessToken: res.accessToken,
+    expiresIn: res.expiresIn || 3600,
+  };
 }
 
 export interface SendSmsResult {

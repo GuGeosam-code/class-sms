@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  CalendarCheck,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -45,11 +46,23 @@ import {
   sleep,
 } from '../lib/sms';
 import { useKeyboardOpen } from '../lib/useKeyboardOpen';
+import {
+  fetchAttendanceFromGoogleSheet,
+  getGoogleClientId,
+  getStoredGoogleUser,
+  getTemplateKeywordForCategory,
+  type AttendanceCategoryKey,
+  type AttendanceSyncResult,
+  type SheetAttendanceEntry,
+} from '../lib/attendanceSync';
 
 export interface SendPrefillRequest {
   audience: SendAudience;
   studentIds: string[];
-  customBody: string;
+  customBody?: string;
+  templateKeyword?: string;
+  studentNotes?: Record<string, string>;
+  bannerLabel?: string;
   nonce: number;
 }
 
@@ -69,6 +82,7 @@ interface SendTabProps {
   logs: SendLogEntry[];
   onAddLog: (entry: SendLogEntry) => void;
   onGoToStudents: () => void;
+  onGoToSettings: () => void;
   onViewStudentHistory: (studentName: string) => void;
 }
 
@@ -103,6 +117,7 @@ export default function SendTab({
   logs,
   onAddLog,
   onGoToStudents,
+  onGoToSettings,
   onViewStudentHistory,
 }: SendTabProps) {
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
@@ -113,7 +128,7 @@ export default function SendTab({
     setSelectedStudentIds([]);
   }, [activeClassId]);
 
-  // Apply handoff prefill from ChecklistTab (수합체크 -> 미제출 N명 문자 보내기)
+  // Apply handoff prefill from ChecklistTab, Deep Link, or Google Sheets attendance sync
   useEffect(() => {
     if (!prefillRequest) return;
     const targetHasPhone = (stu: Student) => {
@@ -134,28 +149,46 @@ export default function SendTab({
       .filter((s) => !targetHasPhone(s))
       .map((s) => cleanStudentDisplayName(s.name) || s.name);
 
+    const prefix = prefillRequest.bannerLabel ? `${prefillRequest.bannerLabel} · ` : '';
     if (missingNames.length > 0) {
       setPrefillNotice(
-        `미제출 ${requestedStudents.length}명 중 ${validIds.length}명 선택됨 (번호 미등록: ${missingNames.join(', ')})`,
+        `${prefix}${requestedStudents.length}명 중 ${validIds.length}명 선택됨 (번호 미등록: ${missingNames.join(', ')})`,
       );
+    } else if (prefillRequest.bannerLabel) {
+      setPrefillNotice(`${prefillRequest.bannerLabel} (${validIds.length}명 자동 선택)`);
     } else {
       setPrefillNotice(null);
     }
 
-    setSelectedTemplateId(CUSTOM_TEMPLATE_ID);
+    if (prefillRequest.customBody) {
+      setSelectedTemplateId(CUSTOM_TEMPLATE_ID);
+      setLastCustomDraft((prev) => ({
+        ...prev,
+        [prefillRequest.audience]: prefillRequest.customBody || '',
+      }));
+      setDraftBody(prefillRequest.customBody);
+    } else if (prefillRequest.templateKeyword) {
+      const targetGroup = templates.filter((t) =>
+        prefillRequest.audience === 'student'
+          ? t.audience === 'student'
+          : (t.audience || 'parent') === 'parent',
+      );
+      const matchedTpl = targetGroup.find((t) =>
+        t.title.includes(prefillRequest.templateKeyword || ''),
+      );
+      if (matchedTpl) {
+        setSelectedTemplateId(matchedTpl.id);
+      }
+    }
+
     setSelectedStudentIds(validIds);
-    setLastCustomDraft((prev) => ({
-      ...prev,
-      [prefillRequest.audience]: prefillRequest.customBody,
-    }));
-    setDraftBody(prefillRequest.customBody);
     setSaveAsTemplate(false);
     setNewTemplateTitle('');
-    setStudentNotes({});
-    setNotesExpanded(false);
+    setStudentNotes(prefillRequest.studentNotes || {});
+    setNotesExpanded(Boolean(prefillRequest.studentNotes && Object.keys(prefillRequest.studentNotes).length > 0));
     setPreviewIdx(0);
     onClearPrefill?.();
-  }, [prefillRequest, onClearPrefill, students, activeClassId]);
+  }, [prefillRequest, onClearPrefill, students, templates, activeClassId]);
 
   // Confirmation modal state
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -250,10 +283,23 @@ export default function SendTab({
   const [progressOpen, setProgressOpen] = useState(false);
   const keyboardOpen = useKeyboardOpen();
 
+  // Google Sheets [학급출첵] attendance sync modal state
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncDate, setSyncDate] = useState<string>(() => getLocalDateKey());
+  const [syncLoading, setSyncLoading] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncResult, setSyncResult] = useState<AttendanceSyncResult | null>(null);
+  const [syncCategoryFilter, setSyncCategoryFilter] = useState<'all' | AttendanceCategoryKey>('all');
+  const [syncSelectedIndices, setSyncSelectedIndices] = useState<number[]>([]);
+  const [syncAudience, setSyncAudience] = useState<SendAudience>('parent');
+
   // Handle Android Back button to close modals cleanly
   useEffect(() => {
     const onBack = (e: Event) => {
-      if (quickCallStudent) {
+      if (syncOpen) {
+        e.preventDefault();
+        setSyncOpen(false);
+      } else if (quickCallStudent) {
         e.preventDefault();
         setQuickCallStudent(null);
       } else if (confirmOpen) {
@@ -269,7 +315,7 @@ export default function SendTab({
     };
     window.addEventListener('app-back', onBack);
     return () => window.removeEventListener('app-back', onBack);
-  }, [quickCallStudent, confirmOpen, progressOpen, isSending]);
+  }, [syncOpen, quickCallStudent, confirmOpen, progressOpen, isSending]);
 
   // Drag-to-reorder template chips (supports Android touch via 240ms long-press + desktop drag)
   const [draggingTplId, setDraggingTplId] = useState<string | null>(null);
@@ -710,6 +756,138 @@ export default function SendTab({
   const roleBadgeLabel = (role: RecipientRole) =>
     role === 'student' ? '학생' : role === 'mom' ? '모' : '부';
 
+  const loadAttendanceFromSheet = async (targetDate: string) => {
+    setSyncLoading(true);
+    setSyncError(null);
+    try {
+      const res = await fetchAttendanceFromGoogleSheet(targetDate);
+      setSyncResult(res);
+      setSyncCategoryFilter('all');
+      setSyncSelectedIndices(res.entries.map((_, i) => i));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '출결 시트를 불러오지 못했습니다.';
+      if (msg === 'MISSING_CLIENT_ID') {
+        setSyncError('설정 ➔ 학급출첵 연동에서 Google Client ID를 먼저 입력해 주세요.');
+      } else {
+        setSyncError(msg);
+      }
+    } finally {
+      setSyncLoading(false);
+    }
+  };
+
+  const handleOpenAttendanceSync = () => {
+    const today = getLocalDateKey();
+    setSyncDate(today);
+    setSyncAudience('parent');
+    setSyncOpen(true);
+    if (getGoogleClientId()) {
+      void loadAttendanceFromSheet(today);
+    } else {
+      setSyncResult(null);
+      setSyncError('설정 ➔ 학급출첵 연동에서 Google 로그인을 먼저 연결해 주세요.');
+    }
+  };
+
+  const matchSheetEntryToStudent = (entry: SheetAttendanceEntry): Student | undefined => {
+    const cleanEntryName = cleanStudentDisplayName(entry.name) || entry.name.trim();
+    const byNum = classStudents.find(
+      (s) => classNumberMap.get(s.id) === entry.studentNumber,
+    );
+    if (byNum) {
+      const cleanByNum = cleanStudentDisplayName(byNum.name) || byNum.name.trim();
+      if (!cleanEntryName || cleanByNum === cleanEntryName) return byNum;
+    }
+    return (
+      classStudents.find(
+        (s) => (cleanStudentDisplayName(s.name) || s.name.trim()) === cleanEntryName,
+      ) || byNum
+    );
+  };
+
+  const handleApplySyncedAttendance = () => {
+    if (!syncResult) return;
+    const chosen = syncResult.entries.filter((_, idx) => syncSelectedIndices.includes(idx));
+    if (chosen.length === 0) return;
+
+    const matchedIds: string[] = [];
+    const notesMap: Record<string, string> = {};
+    const unmatchedNames: string[] = [];
+    const categories = new Set<AttendanceCategoryKey>();
+
+    for (const entry of chosen) {
+      categories.add(entry.category);
+      const stu = matchSheetEntryToStudent(entry);
+      if (!stu) {
+        unmatchedNames.push(`${entry.studentNumber}번 ${entry.name}`);
+        continue;
+      }
+      if (!matchedIds.includes(stu.id)) matchedIds.push(stu.id);
+      const noteParts = [
+        entry.statusLabel,
+        entry.period ? `(${entry.period})` : '',
+        entry.note || '',
+      ].filter(Boolean);
+      if (noteParts.length > 0) {
+        notesMap[stu.id] = noteParts.join(' ');
+      }
+    }
+
+    onChangeAudience(syncAudience);
+
+    // Pick matching template when a clear category is selected
+    const primaryCat = categories.size === 1 ? Array.from(categories)[0] : undefined;
+    const keyword = primaryCat ? getTemplateKeywordForCategory(primaryCat) : undefined;
+    if (keyword) {
+      const pool = templates.filter((t) =>
+        syncAudience === 'student'
+          ? t.audience === 'student'
+          : (t.audience || 'parent') === 'parent',
+      );
+      const matchedTpl = pool.find((t) => t.title.includes(keyword));
+      if (matchedTpl) setSelectedTemplateId(matchedTpl.id);
+    }
+
+    const targetHasPhone = (stu: Student) => {
+      if (syncAudience === 'student') return Boolean(stu.studentPhone?.trim());
+      if (syncAudience === 'both') {
+        return Boolean(
+          stu.studentPhone?.trim() || stu.momPhone?.trim() || stu.dadPhone?.trim(),
+        );
+      }
+      return Boolean(stu.momPhone?.trim() || stu.dadPhone?.trim());
+    };
+
+    const matchedStudents = classStudents.filter((s) => matchedIds.includes(s.id));
+    const validIds = matchedStudents.filter(targetHasPhone).map((s) => s.id);
+    const missingPhoneNames = matchedStudents
+      .filter((s) => !targetHasPhone(s))
+      .map((s) => cleanStudentDisplayName(s.name) || s.name);
+
+    const notices: string[] = [`[학급출첵] ${syncResult.dateKey} 출결 ${validIds.length}명 적용`];
+    if (missingPhoneNames.length > 0) {
+      notices.push(`번호 미등록: ${missingPhoneNames.join(', ')}`);
+    }
+    if (unmatchedNames.length > 0) {
+      notices.push(`명단 미일치: ${unmatchedNames.join(', ')}`);
+    }
+
+    setSelectedStudentIds(validIds);
+    setStudentNotes(notesMap);
+    setNotesExpanded(Object.keys(notesMap).length > 0);
+    setPrefillNotice(notices.join(' · '));
+    setSyncOpen(false);
+  };
+
+  const syncFilteredEntries = useMemo(() => {
+    if (!syncResult) return [];
+    return syncResult.entries
+      .map((entry, idx) => ({ entry, idx }))
+      .filter(({ entry }) =>
+        syncCategoryFilter === 'all' ? true : entry.category === syncCategoryFilter,
+      );
+  }, [syncResult, syncCategoryFilter]);
+
   return (
     <div className="space-y-3 pb-36">
       {/* 3-Segment Audience Switch: 학생에게 | 학부모에게 | 모두에게 */}
@@ -848,18 +1026,28 @@ export default function SendTab({
               {selectedStudents.length}명 선택
             </strong>
           </span>
-          {visibleStudents.length > 0 && (
+          <div className="flex shrink-0 items-center gap-2.5">
             <button
               type="button"
-              onClick={toggleAll}
-              className="font-semibold text-[#57534E] hover:underline"
+              onClick={handleOpenAttendanceSync}
+              className="inline-flex items-center gap-1 rounded border border-[#BDD5C9] bg-[#E8F3EE] px-2 py-0.5 text-[11px] font-bold text-[#1F513F] transition hover:bg-[#DCECE4]"
             >
-              {selectedStudents.length === visibleStudents.length &&
-              selectedStudents.length > 0
-                ? '선택 해제'
-                : '전체 선택'}
+              <CalendarCheck className="h-3 w-3" />
+              출결 불러오기
             </button>
-          )}
+            {visibleStudents.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleAll}
+                className="font-semibold text-[#57534E] hover:underline"
+              >
+                {selectedStudents.length === visibleStudents.length &&
+                selectedStudents.length > 0
+                  ? '선택 해제'
+                  : '전체 선택'}
+              </button>
+            )}
+          </div>
         </div>
 
         {visibleStudents.length === 0 ? (
@@ -1493,6 +1681,255 @@ export default function SendTab({
                 {isSending ? '잠시만 기다려 주세요' : '확인'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Google Sheets [학급출첵] Attendance Sync Modal */}
+      {syncOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#1F1D1A]/55 sm:items-center sm:p-4"
+          onClick={() => setSyncOpen(false)}
+        >
+          <div
+            className="flex max-h-[86vh] w-full max-w-lg flex-col rounded-t-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl sm:rounded-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-[#E5DEC9] pb-2.5">
+              <div>
+                <h3 className="text-base font-bold text-[#1F1D1A]">
+                  학급출첵 출결 불러오기
+                </h3>
+                {syncResult && (
+                  <p className="text-[11px] text-[#78716C]">{syncResult.spreadsheetTitle}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyncOpen(false)}
+                className="rounded-md p-1 text-[#78716C] hover:bg-[#EAE3D2]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Date Picker + Refresh */}
+            <div className="mb-3 flex items-center gap-2">
+              <input
+                type="date"
+                value={syncDate}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setSyncDate(nextDate);
+                  if (nextDate && getGoogleClientId()) {
+                    void loadAttendanceFromSheet(nextDate);
+                  }
+                }}
+                className="min-w-0 flex-1 rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2 font-mono text-xs font-bold text-[#1F1D1A] focus:border-[#1F513F] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={syncLoading}
+                onClick={() => void loadAttendanceFromSheet(syncDate)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#1F513F] px-3 py-2 text-xs font-bold text-[#FFFBF2] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncLoading ? 'animate-spin' : ''}`} />
+                불러오기
+              </button>
+            </div>
+
+            {syncLoading ? (
+              <div className="flex flex-col items-center justify-center py-10 text-xs text-[#78716C]">
+                <Loader2 className="mb-2 h-6 w-6 animate-spin text-[#1F513F]" />
+                구글 시트에서 출결 기록을 가져오는 중...
+              </div>
+            ) : syncError ? (
+              <div className="space-y-3 rounded-xl border border-[#E0C8A4] bg-[#FBF4E6] p-4 text-xs text-[#7C3A0A]">
+                <p className="leading-relaxed font-medium">{syncError}</p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSyncOpen(false);
+                      onGoToSettings();
+                    }}
+                    className="rounded-lg bg-[#1F1D1A] px-3.5 py-2 text-xs font-bold text-[#F7F3EB]"
+                  >
+                    설정에서 Google 연결하기
+                  </button>
+                  {getGoogleClientId() && !getStoredGoogleUser() && (
+                    <button
+                      type="button"
+                      onClick={() => void loadAttendanceFromSheet(syncDate)}
+                      className="rounded-lg bg-[#B45309] px-3.5 py-2 text-xs font-bold text-[#FFFBF2]"
+                    >
+                      Google 로그인
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : syncResult && syncResult.entries.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#D6CEBC] bg-[#FFFDF9] px-4 py-10 text-center">
+                <CheckCircle2 className="mx-auto mb-2 h-7 w-7 text-[#1F513F]" />
+                <p className="text-sm font-bold text-[#1F1D1A]">
+                  {syncResult.dateKey} 출결 특이사항이 없습니다
+                </p>
+                <p className="mt-1 text-xs text-[#78716C]">
+                  지각·결석·조퇴·결과 기록이 없거나 아직 시트에 동기화되지 않았습니다.
+                </p>
+              </div>
+            ) : syncResult ? (
+              <>
+                {/* Category filter chips */}
+                <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { key: 'all', label: `전체 ${syncResult.entries.length}` },
+                      {
+                        key: 'tardy',
+                        label: `지각 ${syncResult.entries.filter((e) => e.category === 'tardy').length}`,
+                      },
+                      {
+                        key: 'absence',
+                        label: `결석 ${syncResult.entries.filter((e) => e.category === 'absence').length}`,
+                      },
+                      {
+                        key: 'early',
+                        label: `조퇴 ${syncResult.entries.filter((e) => e.category === 'early').length}`,
+                      },
+                      {
+                        key: 'result',
+                        label: `결과 ${syncResult.entries.filter((e) => e.category === 'result').length}`,
+                      },
+                    ] as const
+                  ).map((chip) => {
+                    const count =
+                      chip.key === 'all'
+                        ? syncResult.entries.length
+                        : syncResult.entries.filter((e) => e.category === chip.key).length;
+                    if (chip.key !== 'all' && count === 0) return null;
+                    return (
+                      <button
+                        key={chip.key}
+                        type="button"
+                        onClick={() => {
+                          setSyncCategoryFilter(chip.key);
+                          setSyncSelectedIndices(
+                            syncResult.entries
+                              .map((e, i) => ({ e, i }))
+                              .filter(({ e }) =>
+                                chip.key === 'all' ? true : e.category === chip.key,
+                              )
+                              .map(({ i }) => i),
+                          );
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-[11px] transition ${
+                          syncCategoryFilter === chip.key
+                            ? 'bg-[#1F1D1A] font-bold text-[#F7F3EB]'
+                            : 'border border-[#DDD4BF] bg-[#FFFDF9] font-medium text-[#57534E]'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Attendance entries list */}
+                <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+                  {syncFilteredEntries.map(({ entry, idx }) => {
+                    const checked = syncSelectedIndices.includes(idx);
+                    const matched = matchSheetEntryToStudent(entry);
+                    return (
+                      <button
+                        key={`${entry.studentNumber}-${entry.name}-${idx}`}
+                        type="button"
+                        onClick={() =>
+                          setSyncSelectedIndices((prev) =>
+                            prev.includes(idx)
+                              ? prev.filter((i) => i !== idx)
+                              : [...prev, idx],
+                          )
+                        }
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition ${
+                          checked
+                            ? 'border-[#1F513F] bg-[#E8F3EE]'
+                            : 'border-[#E5DEC9] bg-[#FFFDF9]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[11px] text-[#78716C]">
+                              {String(entry.studentNumber).padStart(2, '0')}
+                            </span>
+                            <span className="font-bold text-[#1F1D1A]">{entry.name}</span>
+                            <span className="rounded bg-[#FBF0E6] px-1.5 py-0.5 text-[10px] font-bold text-[#B45309]">
+                              {entry.statusLabel}
+                            </span>
+                            {!matched && (
+                              <span className="text-[10px] font-semibold text-[#9A3412]">
+                                (명단 없음)
+                              </span>
+                            )}
+                          </div>
+                          {(entry.period || entry.note) && (
+                            <p className="mt-0.5 truncate text-[11px] text-[#57534E]">
+                              {[entry.period, entry.note].filter(Boolean).join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border ${
+                            checked
+                              ? 'border-[#1F513F] bg-[#1F513F] text-[#FFFBF2]'
+                              : 'border-[#C7BFA9] bg-[#FFFDF9]'
+                          }`}
+                        >
+                          {checked && <Check className="h-3 w-3 stroke-[3]" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Target audience choice */}
+                <div className="mt-3 grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { key: 'parent', label: '학부모에게' },
+                      { key: 'student', label: '학생에게' },
+                      { key: 'both', label: '모두에게' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setSyncAudience(opt.key)}
+                      className={`rounded-lg py-2 text-xs font-bold transition ${
+                        syncAudience === opt.key
+                          ? opt.key === 'student'
+                            ? 'bg-[#1F513F] text-[#FFFBF2]'
+                            : opt.key === 'parent'
+                              ? 'bg-[#B45309] text-[#FFFBF2]'
+                              : 'bg-[#1F1D1A] text-[#F7F3EB]'
+                          : 'border border-[#DDD4BF] bg-[#FFFDF9] text-[#57534E]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={syncSelectedIndices.length === 0}
+                  onClick={handleApplySyncedAttendance}
+                  className="mt-3 w-full rounded-lg bg-[#1F1D1A] py-3 text-sm font-bold text-[#F7F3EB] disabled:bg-[#CFC7B6]"
+                >
+                  선택 {syncSelectedIndices.length}명 발송 화면에 적용
+                </button>
+              </>
+            ) : null}
           </div>
         </div>
       )}
