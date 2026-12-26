@@ -13,7 +13,11 @@ const SHEET_ID_PREFIX = 'class_sms_sheet_id_v1_';
 const APP_PROPERTY_KEY = 'app';
 const APP_PROPERTY_VALUE = 'class-attendance-tracker';
 
-// Build-time optional baked-in Client ID for colleague distribution
+// Built-in default OAuth 2.0 Web Client ID (shared with neis_attendance_teacher)
+export const DEFAULT_GOOGLE_CLIENT_ID =
+  '692253824158-gquj60t186sp2rl3m5ag15aek2oeuodq.apps.googleusercontent.com';
+
+// Build-time optional override Client ID
 export const ENV_GOOGLE_CLIENT_ID: string =
   ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_GOOGLE_CLIENT_ID || '').trim();
 
@@ -65,10 +69,12 @@ export class GoogleAuthExpiredError extends Error {
 export function getGoogleClientId(): string {
   if (ENV_GOOGLE_CLIENT_ID) return ENV_GOOGLE_CLIENT_ID;
   try {
-    return (localStorage.getItem(CLIENT_ID_KEY) || '').trim();
+    const saved = (localStorage.getItem(CLIENT_ID_KEY) || '').trim();
+    if (saved) return saved;
   } catch {
-    return '';
+    // Ignore
   }
+  return DEFAULT_GOOGLE_CLIENT_ID;
 }
 
 export function saveGoogleClientId(clientId: string): void {
