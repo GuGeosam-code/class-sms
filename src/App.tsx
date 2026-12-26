@@ -38,6 +38,7 @@ import StudentsTab from './components/StudentsTab';
 import TemplatesTab from './components/TemplatesTab';
 import HistoryTab from './components/HistoryTab';
 import SettingsTab from './components/SettingsTab';
+import { useKeyboardOpen } from './lib/useKeyboardOpen';
 
 const TABS: Array<{
   key: 'send' | 'checklist' | 'history' | 'settings';
@@ -76,6 +77,7 @@ export default function App() {
   const [settings, setSettings] = useState<GatewaySettings>(() => loadSettings());
   const [logs, setLogs] = useState<SendLogEntry[]>(() => loadLogs());
   const [collections, setCollections] = useState<CollectionItem[]>(() => loadCollections());
+  const keyboardOpen = useKeyboardOpen();
 
   useEffect(() => saveClasses(classes), [classes]);
   useEffect(() => saveStudents(students), [students]);
@@ -320,30 +322,32 @@ export default function App() {
         )}
       </main>
 
-      {/* 4-Tab Stationery Bottom Navigation */}
-      <nav className="fixed right-0 bottom-0 left-0 z-30 mx-auto max-w-lg border-t border-[#E5DEC9] bg-[#F7F3EB]/95 backdrop-blur-sm">
-        <div className="grid grid-cols-4">
-          {TABS.map(({ key, label, icon: Icon }) => {
-            const active =
-              activeTab === key || (key === 'settings' && isSettingsSubPage);
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setActiveTab(key)}
-                className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-xs transition ${
-                  active
-                    ? `font-bold ${accentText}`
-                    : 'font-medium text-[#78716C] hover:text-[#1F1D1A]'
-                }`}
-              >
-                <Icon className={`h-4 w-4 ${active ? 'stroke-[2.3]' : 'stroke-[1.7]'}`} />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {/* 4-Tab Stationery Bottom Navigation (hidden while soft keyboard is open) */}
+      {!keyboardOpen && (
+        <nav className="fixed right-0 bottom-0 left-0 z-30 mx-auto max-w-lg border-t border-[#E5DEC9] bg-[#F7F3EB]/95 backdrop-blur-sm">
+          <div className="grid grid-cols-4">
+            {TABS.map(({ key, label, icon: Icon }) => {
+              const active =
+                activeTab === key || (key === 'settings' && isSettingsSubPage);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setActiveTab(key)}
+                  className={`flex flex-col items-center justify-center gap-0.5 py-2.5 text-xs transition ${
+                    active
+                      ? `font-bold ${accentText}`
+                      : 'font-medium text-[#78716C] hover:text-[#1F1D1A]'
+                  }`}
+                >
+                  <Icon className={`h-4 w-4 ${active ? 'stroke-[2.3]' : 'stroke-[1.7]'}`} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }

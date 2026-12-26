@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { ClassGroup, CollectionItem, SendAudience, Student } from '../types';
 import { cleanStudentDisplayName, createId } from '../lib/storage';
+import { useKeyboardOpen } from '../lib/useKeyboardOpen';
 
 interface ChecklistTabProps {
   classes: ClassGroup[];
@@ -42,6 +43,7 @@ export default function ChecklistTab({
   const [filter, setFilter] = useState<FilterMode>('all');
   const [quickNums, setQuickNums] = useState('');
   const [toast, setToast] = useState<string | null>(null);
+  const keyboardOpen = useKeyboardOpen();
 
   // New item modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -583,38 +585,40 @@ export default function ChecklistTab({
             짧게 터치: 제출 전환 · 길게 누르기: 학생별 메모(결석·내일 제출 등)
           </p>
 
-          {/* Sticky Bottom Action Bar */}
-          <div className="fixed right-0 bottom-14 left-0 z-20 mx-auto max-w-lg border-t border-[#E5DEC9] bg-[#F1EADD]/95 px-4 py-2.5 backdrop-blur-sm">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setCopyOpen(true)}
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3.5 py-3 text-xs font-bold text-[#1F1D1A] hover:bg-[#F7F3EB]"
-              >
-                <Copy className="h-4 w-4 text-[#57534E]" />
-                단톡방 복사
-              </button>
+          {/* Sticky Bottom Action Bar (hidden while keyboard is open so it never covers inputs) */}
+          {!keyboardOpen && (
+            <div className="fixed right-0 bottom-14 left-0 z-20 mx-auto max-w-lg border-t border-[#E5DEC9] bg-[#F1EADD]/95 px-4 py-2.5 backdrop-blur-sm">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCopyOpen(true)}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3.5 py-3 text-xs font-bold text-[#1F1D1A] hover:bg-[#F7F3EB]"
+                >
+                  <Copy className="h-4 w-4 text-[#57534E]" />
+                  단톡방 복사
+                </button>
 
-              <button
-                type="button"
-                disabled={unsubmittedStudents.length === 0}
-                onClick={() => setSendChoiceOpen(true)}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#B45309] py-3 text-xs font-bold text-[#FFFBF2] transition hover:bg-[#9A3412] active:scale-[0.98] disabled:bg-[#CFC7B6] disabled:text-[#8C8478]"
-              >
-                <Send className="h-4 w-4" />
-                {unsubmittedStudents.length === 0
-                  ? '모두 제출 완료!'
-                  : `미제출 ${unsubmittedStudents.length}명 문자 보내기`}
-              </button>
+                <button
+                  type="button"
+                  disabled={unsubmittedStudents.length === 0}
+                  onClick={() => setSendChoiceOpen(true)}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#B45309] py-3 text-xs font-bold text-[#FFFBF2] transition hover:bg-[#9A3412] active:scale-[0.98] disabled:bg-[#CFC7B6] disabled:text-[#8C8478]"
+                >
+                  <Send className="h-4 w-4" />
+                  {unsubmittedStudents.length === 0
+                    ? '모두 제출 완료!'
+                    : `미제출 ${unsubmittedStudents.length}명 문자 보내기`}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </>
       )}
 
-      {/* Create New Collection Item Modal */}
+      {/* Create New Collection Item Modal (top-aligned so keyboard never covers it) */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#1F1D1A]/55 sm:items-center sm:p-4">
-          <div className="w-full max-w-md rounded-t-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl sm:rounded-2xl">
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1F1D1A]/55 p-4 pt-10 sm:items-center sm:pt-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-[#E5DEC9] pb-2.5">
               <h3 className="text-base font-bold text-[#1F1D1A]">새 수합 안건 만들기</h3>
               <button
@@ -801,14 +805,14 @@ export default function ChecklistTab({
         </div>
       )}
 
-      {/* Per-student Memo Modal (Long-press) */}
+      {/* Per-student Memo Modal (Long-press, top-aligned above keyboard) */}
       {memoStudent && activeItem && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#1F1D1A]/55 sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1F1D1A]/55 p-4 pt-12 sm:items-center sm:pt-4"
           onClick={() => setMemoStudent(null)}
         >
           <div
-            className="w-full max-w-md rounded-t-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl sm:rounded-2xl"
+            className="w-full max-w-md rounded-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between border-b border-[#E5DEC9] pb-2.5">

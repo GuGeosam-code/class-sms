@@ -161,8 +161,8 @@ export default function TemplatesTab({
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-[#1F1D1A]/55 sm:items-center sm:p-4">
-          <div className="w-full max-w-md rounded-t-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl sm:rounded-2xl">
+        <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-[#1F1D1A]/55 p-4 pt-6 sm:items-center">
+          <div className="w-full max-w-md rounded-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-[#E5DEC9] pb-2.5">
               <h3 className="text-base font-bold text-[#1F1D1A]">
                 {editing ? '문구 수정' : `${isStudent ? '학생용' : '학부모용'} 새 문구`}

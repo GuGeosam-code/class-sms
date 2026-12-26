@@ -31,6 +31,7 @@ import {
 } from '../lib/storage';
 import { cleanPhoneDigits } from '../lib/phone';
 import { sendSingleSms, sleep } from '../lib/sms';
+import { useKeyboardOpen } from '../lib/useKeyboardOpen';
 
 export interface SendPrefillRequest {
   audience: SendAudience;
@@ -190,6 +191,7 @@ export default function SendTab({
   const [dispatchTargets, setDispatchTargets] = useState<DispatchTarget[]>([]);
   const [isSending, setIsSending] = useState(false);
   const [progressOpen, setProgressOpen] = useState(false);
+  const keyboardOpen = useKeyboardOpen();
 
   // Drag-to-reorder template chips (supports Android touch via 240ms long-press + desktop drag)
   const [draggingTplId, setDraggingTplId] = useState<string | null>(null);
@@ -884,45 +886,47 @@ export default function SendTab({
         )}
       </div>
 
-      {/* Floating Bottom Send Bar */}
-      <div className="fixed right-0 bottom-14 left-0 z-20 mx-auto max-w-lg border-t border-[#E5DEC9] bg-[#F1EADD]/95 px-4 py-2.5 backdrop-blur-sm">
-        <button
-          type="button"
-          disabled={selectedStudents.length === 0 || (!isCustomMode && !activeTemplate)}
-          onClick={handleOpenConfirm}
-          className={`flex w-full items-center justify-center gap-2 rounded-lg py-3 text-sm font-bold tracking-tight text-[#FFFBF2] transition active:scale-[0.98] disabled:bg-[#CFC7B6] disabled:text-[#8C8478] ${
-            isStudentMode
-              ? 'bg-[#1F513F] hover:bg-[#173F31]'
-              : isBothMode
-                ? 'bg-[#1F1D1A] hover:bg-[#34302B]'
-                : 'bg-[#B45309] hover:bg-[#9A3412]'
-          }`}
-        >
-          {isCustomMode ? <PenLine className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-          {selectedStudents.length === 0
-            ? '발송할 학생을 선택해 주세요'
-            : isCustomMode
-              ? `${selectedStudents.length}명(${totalMessageCount}건) ${
-                  isStudentMode
-                    ? '학생에게'
-                    : isBothMode
-                      ? '학생·학부모에게'
-                      : '학부모께'
-                } 직접 입력하기`
-              : `${selectedStudents.length}명(${totalMessageCount}건) ${
-                  isStudentMode
-                    ? '학생에게'
-                    : isBothMode
-                      ? '학생·학부모에게'
-                      : '학부모께'
-                } ‘${activeTemplate?.title}’ 보내기`}
-        </button>
-      </div>
+      {/* Floating Bottom Send Bar (hidden while keyboard is open) */}
+      {!keyboardOpen && (
+        <div className="fixed right-0 bottom-14 left-0 z-20 mx-auto max-w-lg border-t border-[#E5DEC9] bg-[#F1EADD]/95 px-4 py-2.5 backdrop-blur-sm">
+          <button
+            type="button"
+            disabled={selectedStudents.length === 0 || (!isCustomMode && !activeTemplate)}
+            onClick={handleOpenConfirm}
+            className={`flex w-full items-center justify-center gap-2 rounded-lg py-3 text-sm font-bold tracking-tight text-[#FFFBF2] transition active:scale-[0.98] disabled:bg-[#CFC7B6] disabled:text-[#8C8478] ${
+              isStudentMode
+                ? 'bg-[#1F513F] hover:bg-[#173F31]'
+                : isBothMode
+                  ? 'bg-[#1F1D1A] hover:bg-[#34302B]'
+                  : 'bg-[#B45309] hover:bg-[#9A3412]'
+            }`}
+          >
+            {isCustomMode ? <PenLine className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+            {selectedStudents.length === 0
+              ? '발송할 학생을 선택해 주세요'
+              : isCustomMode
+                ? `${selectedStudents.length}명(${totalMessageCount}건) ${
+                    isStudentMode
+                      ? '학생에게'
+                      : isBothMode
+                        ? '학생·학부모에게'
+                        : '학부모께'
+                  } 직접 입력하기`
+                : `${selectedStudents.length}명(${totalMessageCount}건) ${
+                    isStudentMode
+                      ? '학생에게'
+                      : isBothMode
+                        ? '학생·학부모에게'
+                        : '학부모께'
+                  } ‘${activeTemplate?.title}’ 보내기`}
+          </button>
+        </div>
+      )}
 
-      {/* Confirm & Preview Modal */}
+      {/* Confirm & Preview Modal (top-aligned & scrollable above keyboard) */}
       {confirmOpen && (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-[#1F1D1A]/55 sm:items-center sm:p-4">
-          <div className="max-h-[88vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl sm:rounded-2xl">
+        <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-[#1F1D1A]/55 p-4 pt-6 sm:items-center">
+          <div className="my-auto w-full max-w-md rounded-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between border-b border-[#E5DEC9] pb-2.5">
               <div className="flex items-center gap-2">
                 <span
