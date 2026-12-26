@@ -1,6 +1,12 @@
 import type { RecipientRole, Student } from '../types';
 import { formatPhoneDisplay, isValidPhone } from './phone';
-import { createId } from './storage';
+import { cleanStudentDisplayName, createId } from './storage';
+
+function sameStudentName(a: string, b: string): boolean {
+  const ca = cleanStudentDisplayName(a) || a.trim();
+  const cb = cleanStudentDisplayName(b) || b.trim();
+  return Boolean(ca) && ca === cb;
+}
 
 const TRAILING_NOTE_REGEX = /\s*(\([^)]*\)|\[[^\]]*\])\s*$/;
 const MOM_REGEX = /[\s\-_/(]*(어머님|어머니|엄마|모|mom|mother)[\s\-_/)]*$/i;
@@ -86,7 +92,7 @@ export function importFromCsvText(
     if (parts.length === 1) {
       const { studentName } = parseKoreanParentName(parts[0]);
       if (!studentName || /^\d+$/.test(studentName)) continue;
-      const found = next.find((s) => s.classId === classId && s.name === studentName);
+      const found = next.find((s) => s.classId === classId && sameStudentName(s.name, studentName));
       if (!found) {
         next.push({
           id: createId('stu'),
@@ -111,8 +117,9 @@ export function importFromCsvText(
       const stuNum = parseInt(parts[0], 10);
       const { studentName } = parseKoreanParentName(parts[1]);
       if (!studentName) continue;
-      const found = next.find((s) => s.classId === classId && s.name === studentName);
+      const found = next.find((s) => s.classId === classId && sameStudentName(s.name, studentName));
       if (found) {
+        found.name = studentName;
         found.studentNumber = stuNum;
         updatedCount++;
       } else {
@@ -141,8 +148,9 @@ export function importFromCsvText(
       const stuTel = isValidPhone(col1) ? formatPhoneDisplay(col1) : '';
       const momTel = isValidPhone(col2) ? formatPhoneDisplay(col2) : '';
       const dadTel = isValidPhone(col3) ? formatPhoneDisplay(col3) : '';
-      const found = next.find((s) => s.classId === classId && s.name === studentName);
+      const found = next.find((s) => s.classId === classId && sameStudentName(s.name, studentName));
       if (found) {
+        found.name = studentName;
         if (stuTel) found.studentPhone = stuTel;
         if (momTel) found.momPhone = momTel;
         if (dadTel) found.dadPhone = dadTel;
@@ -164,8 +172,9 @@ export function importFromCsvText(
     // 3 columns with two valid phone numbers: name, mom, dad
     if (isValidPhone(col1) && isValidPhone(col2)) {
       const { studentName } = parseKoreanParentName(rawName);
-      const found = next.find((s) => s.classId === classId && s.name === studentName);
+      const found = next.find((s) => s.classId === classId && sameStudentName(s.name, studentName));
       if (found) {
+        found.name = studentName;
         found.momPhone = formatPhoneDisplay(col1);
         found.dadPhone = formatPhoneDisplay(col2);
         updatedCount++;
@@ -325,9 +334,10 @@ export function mergeRawEntries(
   for (const entry of entries) {
     const { studentName, role } = parseKoreanParentName(entry.rawName);
     const formatted = formatPhoneDisplay(entry.phone);
-    const found = next.find((s) => s.classId === classId && s.name === studentName);
+    const found = next.find((s) => s.classId === classId && sameStudentName(s.name, studentName));
 
     if (found) {
+      found.name = studentName;
       if (role === 'student') {
         found.studentPhone = formatted;
       } else if (role === 'dad') {

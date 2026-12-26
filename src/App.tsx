@@ -19,6 +19,7 @@ import type {
 import {
   cleanStudentDisplayName,
   createId,
+  deduplicateClassStudents,
   exportBackup,
   loadClasses,
   loadCollections,
@@ -410,18 +411,18 @@ export default function App() {
               let added = 0;
               let updated = 0;
               setStudents((prev) => {
-                const next = [...prev];
+                const next = deduplicateClassStudents(prev);
                 for (const entry of entries) {
                   const cleanName = cleanStudentDisplayName(entry.name) || entry.name.trim();
                   const idx = next.findIndex(
                     (s) =>
                       s.classId === activeClassId &&
-                      ((cleanStudentDisplayName(s.name) || s.name.trim()) === cleanName ||
-                        (s.studentNumber != null && s.studentNumber === entry.studentNumber)),
+                      (cleanStudentDisplayName(s.name) || s.name.trim()) === cleanName,
                   );
                   if (idx >= 0) {
                     next[idx] = {
                       ...next[idx],
+                      name: cleanName,
                       studentNumber: entry.studentNumber,
                     };
                     updated += 1;
@@ -430,7 +431,7 @@ export default function App() {
                       id: createId('stu'),
                       classId: activeClassId,
                       studentNumber: entry.studentNumber,
-                      name: entry.name.trim(),
+                      name: cleanName,
                       studentPhone: '',
                       momPhone: '',
                       dadPhone: '',
@@ -438,7 +439,7 @@ export default function App() {
                     added += 1;
                   }
                 }
-                return next;
+                return deduplicateClassStudents(next);
               });
               return { added, updated };
             }}

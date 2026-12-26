@@ -269,14 +269,58 @@ export function saveClasses(classes: ClassGroup[]): void {
   writeJson(STORAGE_KEYS.classes, classes);
 }
 
+/**
+ * Merges duplicate student entries in the same class whose cleaned display names match
+ * (e.g. legacy "홍길동학생(동아리)" + "홍길동" -> single "홍길동" with all phones & number preserved).
+ */
+export function deduplicateClassStudents(list: Student[]): Student[] {
+  const byKey = new Map<string, Student>();
+  const order: string[] = [];
+
+  for (const raw of list) {
+    const cleanName = cleanStudentDisplayName(raw.name) || raw.name.trim();
+    const key = `${raw.classId}::${cleanName}`;
+    const normalized: Student = {
+      ...raw,
+      name: cleanName || raw.name,
+      studentPhone: raw.studentPhone || '',
+      momPhone: raw.momPhone || '',
+      dadPhone: raw.dadPhone || '',
+    };
+
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, normalized);
+      order.push(key);
+    } else {
+      const merged: Student = {
+        ...existing,
+        studentNumber:
+          typeof existing.studentNumber === 'number' && existing.studentNumber > 0
+            ? existing.studentNumber
+            : normalized.studentNumber,
+        studentPhone: existing.studentPhone || normalized.studentPhone || '',
+        momPhone: existing.momPhone || normalized.momPhone || '',
+        dadPhone:
+          existing.dadPhone ||
+          normalized.dadPhone ||
+          (existing.momPhone &&
+          normalized.momPhone &&
+          existing.momPhone !== normalized.momPhone
+            ? normalized.momPhone
+            : ''),
+        memo: existing.memo || normalized.memo,
+      };
+      byKey.set(key, merged);
+    }
+  }
+
+  return order.map((k) => byKey.get(k)!);
+}
+
 export function loadStudents(): Student[] {
   const loaded = readJson<Student[]>(STORAGE_KEYS.students, []);
-  return loaded.map((s) => ({
-    ...s,
-    studentPhone: s.studentPhone || '',
-    momPhone: s.momPhone || '',
-    dadPhone: s.dadPhone || '',
-  }));
+  return deduplicateClassStudents(loaded);
 }
 
 export function saveStudents(students: Student[]): void {
@@ -378,12 +422,7 @@ export function parseBackup(raw: string): AppDataBackup {
     version: 1,
     exportedAt: parsed.exportedAt || new Date().toISOString(),
     classes: parsed.classes.length > 0 ? parsed.classes : DEFAULT_CLASSES,
-    students: parsed.students.map((s) => ({
-      ...s,
-      studentPhone: s.studentPhone || '',
-      momPhone: s.momPhone || '',
-      dadPhone: s.dadPhone || '',
-    })),
+    students: deduplicateClassStudents(parsed.students),
     templates,
     settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
     logs: Array.isArray(parsed.logs) ? parsed.logs : [],
