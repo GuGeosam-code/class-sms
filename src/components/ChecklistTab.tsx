@@ -5,6 +5,7 @@ import {
   Copy,
   Plus,
   Send,
+  SlidersHorizontal,
   Trash2,
   Users,
   X,
@@ -55,6 +56,12 @@ export default function ChecklistTab({
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDeadline, setNewDeadline] = useState('');
+  const [newTargetMode, setNewTargetMode] = useState<'all' | 'subset'>('all');
+  const [newTargetIds, setNewTargetIds] = useState<string[]>([]);
+  const [newTargetQuickNums, setNewTargetQuickNums] = useState('');
+
+  // Inline target editing mode
+  const [editingTargets, setEditingTargets] = useState(false);
 
   // Copy modal
   const [copyOpen, setCopyOpen] = useState(false);
@@ -104,6 +111,10 @@ export default function ChecklistTab({
     }
   }, [classCollections, activeItemId]);
 
+  useEffect(() => {
+    setEditingTargets(false);
+  }, [activeItemId, activeClassId]);
+
   const activeItem = useMemo(
     () => classCollections.find((c) => c.id === activeItemId) || classCollections[0] || null,
     [classCollections, activeItemId],
@@ -121,23 +132,83 @@ export default function ChecklistTab({
     );
   };
 
+  const numToStudentMap = useMemo(() => {
+    const map = new Map<number, Student>();
+    classStudents.forEach((stu) => {
+      const n = classNumberMap.get(stu.id);
+      if (n != null && !map.has(n)) map.set(n, stu);
+    });
+    return map;
+  }, [classStudents, classNumberMap]);
+
+  const parseQuickNumbersToIds = (raw: string, pool?: Set<string>): string[] => {
+    const nums = raw
+      .split(/[\s,./]+/)
+      .map((token) => parseInt(token, 10))
+      .filter((n) => Number.isFinite(n) && n >= 1);
+
+    return Array.from(
+      new Set(
+        nums
+          .map((n) => numToStudentMap.get(n)?.id)
+          .filter(
+            (id): id is string => typeof id === 'string' && (!pool || pool.has(id)),
+          ),
+      ),
+    );
+  };
+
+  const resetCreateModal = () => {
+    setNewTitle('');
+    setNewDeadline('');
+    setNewTargetMode('all');
+    setNewTargetIds([]);
+    setNewTargetQuickNums('');
+    setCreateOpen(false);
+  };
+
+  const handleApplyNewTargetNums = () => {
+    if (!newTargetQuickNums.trim()) return;
+    const matchedIds = parseQuickNumbersToIds(newTargetQuickNums);
+    if (matchedIds.length === 0) {
+      showToast('일치하는 출석번호가 없습니다.');
+      return;
+    }
+    setNewTargetIds((prev) => {
+      const set = new Set(prev);
+      for (const id of matchedIds) {
+        if (set.has(id)) set.delete(id);
+        else set.add(id);
+      }
+      return Array.from(set);
+    });
+    setNewTargetQuickNums('');
+  };
+
   const handleCreateItem = () => {
     if (!newTitle.trim()) return;
+    if (newTargetMode === 'subset' && newTargetIds.length === 0) return;
+
+    const allSelected =
+      newTargetMode === 'all' ||
+      (newTargetIds.length === classStudents.length &&
+        classStudents.every((s) => newTargetIds.includes(s.id)));
+
     const created: CollectionItem = {
       id: createId('col'),
       classId: activeClassId,
       title: newTitle.trim(),
       deadline: newDeadline.trim() || undefined,
+      targetIds: allSelected ? undefined : newTargetIds,
       submittedIds: [],
       memos: {},
       createdAt: new Date().toISOString(),
     };
     onChangeCollections([created, ...collections]);
     setActiveItemId(created.id);
-    setNewTitle('');
-    setNewDeadline('');
-    setCreateOpen(false);
+    resetCreateModal();
     setFilter('all');
+    setEditingTargets(false);
   };
 
   const handleDeleteActiveItem = () => {
@@ -158,50 +229,108 @@ export default function ChecklistTab({
     });
   };
 
+  const targetIdSet = useMemo(
+    () => (activeItem?.targetIds ? new Set(activeItem.targetIds) : null),
+    [activeItem],
+  );
+
+  const isSubsetItem = targetIdSet !== null;
+
+  const targetStudents = useMemo(
+    () => (targetIdSet ? classStudents.filter((s) => targetIdSet.has(s.id)) : classStudents),
+    [classStudents, targetIdSet],
+  );
+
+  const toggleTargetStudent = (studentId: string) => {
+    updateActiveItem((item) => {
+      const currentSet = new Set(
+        item.targetIds ?? classStudents.map((s) => s.id),
+      );
+      if (currentSet.has(studentId)) currentSet.delete(studentId);
+      else currentSet.add(studentId);
+
+      const nextArr = classStudents
+        .map((s) => s.id)
+        .filter((id) => currentSet.has(id));
+      const isAll = nextArr.length === classStudents.length;
+      return {
+        ...item,
+        targetIds: isAll ? undefined : nextArr,
+      };
+    });
+  };
+
+  const handleSetAllTargets = () => {
+    updateActiveItem((item) => ({
+      ...item,
+      targetIds: undefined,
+    }));
+    showToast('전체 학생 대상으로 변경했습니다.');
+  };
+
   const handleQuickNumberSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeItem || !quickNums.trim()) return;
-    const nums = quickNums
-      .split(/[\s,./]+/)
-      .map((token) => parseInt(token, 10))
-      .filter((n) => Number.isFinite(n) && n >= 1);
 
-    const numToStudent = new Map<number, Student>();
-    classStudents.forEach((stu) => {
-      const n = classNumberMap.get(stu.id);
-      if (n != null && !numToStudent.has(n)) numToStudent.set(n, stu);
-    });
+    if (editingTargets) {
+      const matchedIds = parseQuickNumbersToIds(quickNums);
+      if (matchedIds.length === 0) {
+        showToast('일치하는 출석번호가 없습니다. 번호를 확인해 주세요.');
+        return;
+      }
+      updateActiveItem((item) => {
+        const currentSet = new Set(
+          item.targetIds ?? classStudents.map((s) => s.id),
+        );
+        for (const id of matchedIds) {
+          if (currentSet.has(id)) currentSet.delete(id);
+          else currentSet.add(id);
+        }
+        const nextArr = classStudents
+          .map((s) => s.id)
+          .filter((id) => currentSet.has(id));
+        const isAll = nextArr.length === classStudents.length;
+        return {
+          ...item,
+          targetIds: isAll ? undefined : nextArr,
+        };
+      });
+      setQuickNums('');
+      showToast(`${matchedIds.length}명 대상 여부를 전환했습니다.`);
+      return;
+    }
 
-    const targetIds = Array.from(
-      new Set(
-        nums
-          .map((n) => numToStudent.get(n)?.id)
-          .filter((id): id is string => Boolean(id)),
-      ),
-    );
+    const allowedPool = targetIdSet ?? undefined;
+    const matchedIds = parseQuickNumbersToIds(quickNums, allowedPool);
 
-    if (targetIds.length === 0) {
-      showToast('일치하는 출석번호가 없습니다. 번호를 확인해 주세요.');
+    if (matchedIds.length === 0) {
+      showToast(
+        isSubsetItem
+          ? '대상 학생 중 일치하는 출석번호가 없습니다.'
+          : '일치하는 출석번호가 없습니다. 번호를 확인해 주세요.',
+      );
       return;
     }
 
     updateActiveItem((item) => {
       const set = new Set(item.submittedIds);
-      for (const id of targetIds) {
+      for (const id of matchedIds) {
         if (set.has(id)) set.delete(id);
         else set.add(id);
       }
       return { ...item, submittedIds: Array.from(set) };
     });
     setQuickNums('');
-    showToast(`${targetIds.length}명 제출 상태를 전환했습니다.`);
+    showToast(`${matchedIds.length}명 제출 상태를 전환했습니다.`);
   };
 
   const handleMarkAllSubmitted = () => {
     if (!activeItem) return;
     updateActiveItem((item) => ({
       ...item,
-      submittedIds: classStudents.map((s) => s.id),
+      submittedIds: Array.from(
+        new Set([...item.submittedIds, ...targetStudents.map((s) => s.id)]),
+      ),
     }));
   };
 
@@ -217,22 +346,22 @@ export default function ChecklistTab({
   );
 
   const submittedCount = useMemo(
-    () => classStudents.filter((s) => submittedSet.has(s.id)).length,
-    [classStudents, submittedSet],
+    () => targetStudents.filter((s) => submittedSet.has(s.id)).length,
+    [targetStudents, submittedSet],
   );
 
   const unsubmittedStudents = useMemo(
-    () => classStudents.filter((s) => !submittedSet.has(s.id)),
-    [classStudents, submittedSet],
+    () => targetStudents.filter((s) => !submittedSet.has(s.id)),
+    [targetStudents, submittedSet],
   );
 
   const completionPct =
-    classStudents.length > 0
-      ? Math.round((submittedCount / classStudents.length) * 100)
+    targetStudents.length > 0
+      ? Math.round((submittedCount / targetStudents.length) * 100)
       : 0;
 
   const displayedStudents = useMemo(() => {
-    return classStudents
+    return targetStudents
       .map((stu, idx) => ({
         stu,
         num: classNumberMap.get(stu.id) ?? idx + 1,
@@ -243,7 +372,7 @@ export default function ChecklistTab({
         if (filter === 'submitted') return entry.submitted;
         return true;
       });
-  }, [classStudents, classNumberMap, submittedSet, filter]);
+  }, [targetStudents, classNumberMap, submittedSet, filter]);
 
   // Long-press memo handlers
   const clearPressTimer = () => {
@@ -301,7 +430,7 @@ export default function ChecklistTab({
 
   // Copy text generation for KakaoTalk class chat
   const unsubmittedListText = useMemo(() => {
-    return classStudents
+    return targetStudents
       .map((stu, idx) => ({ stu, num: classNumberMap.get(stu.id) ?? idx + 1 }))
       .filter(({ stu }) => !submittedSet.has(stu.id))
       .map(({ stu, num }) => {
@@ -311,7 +440,7 @@ export default function ChecklistTab({
         return `${num}번 ${clean}`;
       })
       .join(', ');
-  }, [classStudents, classNumberMap, submittedSet, nameFormat]);
+  }, [targetStudents, classNumberMap, submittedSet, nameFormat]);
 
   const chatAnnouncementText = useMemo(() => {
     if (!activeItem) return '';
@@ -345,12 +474,15 @@ export default function ChecklistTab({
         setCopyOpen(false);
       } else if (createOpen) {
         e.preventDefault();
-        setCreateOpen(false);
+        resetCreateModal();
+      } else if (editingTargets) {
+        e.preventDefault();
+        setEditingTargets(false);
       }
     };
     window.addEventListener('app-back', onBack);
     return () => window.removeEventListener('app-back', onBack);
-  }, [memoStudent, sendChoiceOpen, copyOpen, createOpen]);
+  }, [memoStudent, sendChoiceOpen, copyOpen, createOpen, editingTargets]);
 
   const copyToClipboard = async (text: string, label: string) => {
     const ok = await copyTextNative(text);
@@ -468,22 +600,37 @@ export default function ChecklistTab({
         <>
           {/* Compact 1-Row Progress Summary */}
           <div className="rounded-xl border border-[#E5DEC9] bg-[#FFFDF9] px-3.5 py-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-bold text-[#1F513F]">완료 {submittedCount}</span>
                 <span className="text-[#CFC7B6]">·</span>
                 <span className="font-bold text-[#B45309]">
                   미제출 {unsubmittedStudents.length}
                 </span>
-                {activeItem.deadline && (
-                  <span className="hidden truncate text-[#8C8478] sm:inline">
-                    ({activeItem.deadline})
+                {isSubsetItem && (
+                  <span className="rounded bg-[#F1EADD] px-1.5 py-0.5 text-[10px] font-bold text-[#57534E]">
+                    일부 {targetStudents.length}/{classStudents.length}명
                   </span>
                 )}
               </div>
-              <span className="font-mono font-bold text-[#1F1D1A] tabular-nums">
-                {completionPct}%
-              </span>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="font-mono font-bold text-[#1F1D1A] tabular-nums">
+                  {completionPct}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setEditingTargets((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition ${
+                    editingTargets
+                      ? 'bg-[#B45309] text-[#FFFBF2]'
+                      : 'border border-[#DDD4BF] bg-[#F7F3EB] text-[#57534E] hover:bg-[#EFE9DC]'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  {editingTargets ? '편집 완료' : '대상 편집'}
+                </button>
+              </div>
             </div>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#EFE9DC]">
               <div
@@ -492,11 +639,37 @@ export default function ChecklistTab({
               />
             </div>
             {activeItem.deadline && (
-              <p className="mt-1.5 text-[11px] text-[#78716C] sm:hidden">
+              <p className="mt-1.5 text-[11px] text-[#78716C]">
                 마감: {activeItem.deadline}
               </p>
             )}
           </div>
+
+          {editingTargets && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E6C7AA] bg-[#FBF0E6] px-3 py-2 text-[11px] text-[#9A3412]">
+              <span className="font-bold">
+                대상자 편집 중 · 현재 {targetStudents.length}/{classStudents.length}명 대상
+              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                {isSubsetItem && (
+                  <button
+                    type="button"
+                    onClick={handleSetAllTargets}
+                    className="font-bold underline"
+                  >
+                    전체 대상으로
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEditingTargets(false)}
+                  className="rounded bg-[#9A3412] px-2 py-0.5 font-bold text-[#FFFBF2]"
+                >
+                  완료
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Quick Number Check Bar */}
           <form onSubmit={handleQuickNumberSubmit} className="flex items-center gap-1.5">
@@ -505,130 +678,206 @@ export default function ChecklistTab({
               inputMode="numeric"
               value={quickNums}
               onChange={(e) => setQuickNums(e.target.value)}
-              placeholder="빠른 번호 체크 (예: 1 5 12)"
+              placeholder={
+                editingTargets
+                  ? '대상자 번호 토글 (예: 1 5 12)'
+                  : '빠른 번호 체크 (예: 1 5 12)'
+              }
               className="min-w-0 flex-1 rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2 text-xs text-[#1F1D1A] focus:border-[#1F513F] focus:outline-none"
             />
             <button
               type="submit"
-              className="shrink-0 rounded-lg bg-[#1F513F] px-3 py-2 text-xs font-bold text-[#FFFBF2] hover:bg-[#173F31]"
+              className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold text-[#FFFBF2] ${
+                editingTargets
+                  ? 'bg-[#B45309] hover:bg-[#9A3412]'
+                  : 'bg-[#1F513F] hover:bg-[#173F31]'
+              }`}
             >
-              제출 토글
+              {editingTargets ? '대상 토글' : '제출 토글'}
             </button>
           </form>
 
-          {/* Filter & Bulk Toggle Row */}
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-1">
-              {(
-                [
-                  { key: 'all', label: `전체 ${classStudents.length}` },
-                  { key: 'unsubmitted', label: `미제출 ${unsubmittedStudents.length}` },
-                  { key: 'submitted', label: `완료 ${submittedCount}` },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => setFilter(item.key)}
-                  className={`rounded px-2.5 py-1 text-[11px] transition ${
-                    filter === item.key
-                      ? 'bg-[#1F1D1A] font-bold text-[#F7F3EB]'
-                      : 'border border-[#DDD4BF] bg-[#FFFDF9] font-medium text-[#78716C]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2 text-[11px]">
-              <button
-                type="button"
-                onClick={handleMarkAllSubmitted}
-                className="font-bold text-[#1F513F] hover:underline"
-              >
-                전체완료
-              </button>
-              <button
-                type="button"
-                onClick={handleResetAll}
-                className="font-medium text-[#78716C] hover:underline"
-              >
-                초기화
-              </button>
-            </div>
-          </div>
-
-          {/* 4-Column Student Checklist Grid */}
-          <div className="grid grid-cols-4 gap-1.5">
-            {displayedStudents.map(({ stu, num, submitted }) => {
-              const displayName = cleanStudentDisplayName(stu.name) || stu.name;
-              const memo = activeItem.memos[stu.id];
-              return (
-                <button
-                  key={stu.id}
-                  type="button"
-                  onPointerDown={(e) => handleCardPointerDown(e, stu)}
-                  onPointerMove={handleCardPointerMove}
-                  onPointerUp={clearPressTimer}
-                  onPointerCancel={clearPressTimer}
-                  onContextMenu={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (pressRef.current.triggered) {
-                      pressRef.current.triggered = false;
-                      return;
-                    }
-                    toggleSubmitted(stu.id);
-                  }}
-                  className={`relative flex flex-col justify-between gap-1 rounded-lg px-2 py-2 text-left transition select-none active:scale-[0.97] ${
-                    submitted
-                      ? 'border-[1.5px] border-[#1F513F] bg-[#E3EFEA]'
-                      : 'border border-[#E5DEC9] bg-[#FFFDF9] hover:border-[#C7BFA9]'
-                  }`}
-                >
-                  <div className="flex w-full items-center justify-between">
-                    <span
-                      className={`font-mono text-[11px] tabular-nums ${
-                        submitted ? 'text-[#1F513F]' : 'text-[#A8A29E]'
+          {editingTargets ? (
+            <>
+              {/* 4-Column Target Editing Grid */}
+              <div className="grid grid-cols-4 gap-1.5">
+                {classStudents.map((stu, idx) => {
+                  const num = classNumberMap.get(stu.id) ?? idx + 1;
+                  const displayName = cleanStudentDisplayName(stu.name) || stu.name;
+                  const included = !targetIdSet || targetIdSet.has(stu.id);
+                  return (
+                    <button
+                      key={stu.id}
+                      type="button"
+                      onClick={() => toggleTargetStudent(stu.id)}
+                      className={`relative flex flex-col justify-between gap-1 rounded-lg px-2 py-2 text-left transition select-none active:scale-[0.97] ${
+                        included
+                          ? 'border-[1.5px] border-[#1F1D1A] bg-[#FFFDF9]'
+                          : 'border border-dashed border-[#D6CEBC] bg-[#F4EFE4] opacity-55'
                       }`}
                     >
-                      {String(num).padStart(2, '0')}
-                    </span>
+                      <div className="flex w-full items-center justify-between">
+                        <span className="font-mono text-[11px] text-[#78716C] tabular-nums">
+                          {String(num).padStart(2, '0')}
+                        </span>
+                        {included ? (
+                          <span className="flex h-3.5 w-3.5 items-center justify-center rounded-sm bg-[#1F1D1A] text-[#F7F3EB]">
+                            <Check className="h-2.5 w-2.5 stroke-[3]" />
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-[#A8A29E]">제외</span>
+                        )}
+                      </div>
+                      <div className="truncate text-[13px] font-bold tracking-tight text-[#1F1D1A]">
+                        {displayName}
+                      </div>
+                      <div
+                        className={`truncate text-[10px] font-medium ${
+                          included ? 'text-[#1F513F]' : 'text-[#8C8478]'
+                        }`}
+                      >
+                        {included ? '수합 대상' : '해당 없음'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-center text-[11px] text-[#8C8478]">
+                학생 카드를 눌러 이 안건의 수합 대상에 포함하거나 제외하세요.
+              </p>
+            </>
+          ) : (
+            <>
+              {/* Filter & Bulk Toggle Row */}
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { key: 'all', label: `대상 ${targetStudents.length}` },
+                      { key: 'unsubmitted', label: `미제출 ${unsubmittedStudents.length}` },
+                      { key: 'submitted', label: `완료 ${submittedCount}` },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setFilter(item.key)}
+                      className={`rounded px-2.5 py-1 text-[11px] transition ${
+                        filter === item.key
+                          ? 'bg-[#1F1D1A] font-bold text-[#F7F3EB]'
+                          : 'border border-[#DDD4BF] bg-[#FFFDF9] font-medium text-[#78716C]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
 
-                    {submitted ? (
-                      <span className="flex h-3.5 w-3.5 items-center justify-center rounded-sm bg-[#1F513F] text-[#FFFBF2]">
-                        <Check className="h-2.5 w-2.5 stroke-[3]" />
-                      </span>
-                    ) : (
-                      <span className="flex h-3.5 w-3.5 items-center justify-center rounded-sm border border-[#D4A78B] bg-[#FBF0E6] text-[10px] font-extrabold text-[#B45309]">
-                        !
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="truncate text-[13px] font-bold tracking-tight text-[#1F1D1A]">
-                    {displayName}
-                  </div>
-
-                  <div
-                    className={`truncate text-[10px] font-medium ${
-                      memo
-                        ? 'text-[#9A3412]'
-                        : submitted
-                          ? 'text-[#1F513F]'
-                          : 'text-[#8C8478]'
-                    }`}
+                <div className="flex shrink-0 items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={handleMarkAllSubmitted}
+                    className="font-bold text-[#1F513F] hover:underline"
                   >
-                    {memo || (submitted ? '제출완료' : '미제출')}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                    전체완료
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetAll}
+                    className="font-medium text-[#78716C] hover:underline"
+                  >
+                    초기화
+                  </button>
+                </div>
+              </div>
 
-          <p className="text-center text-[11px] text-[#8C8478]">
-            짧게 터치: 제출 전환 · 길게 누르기: 학생별 메모(결석·내일 제출 등)
-          </p>
+              {/* 4-Column Student Checklist Grid */}
+              {targetStudents.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[#D6CEBC] bg-[#FFFDF9] px-4 py-10 text-center">
+                  <p className="text-xs font-bold text-[#1F1D1A]">
+                    선택된 수합 대상 학생이 없습니다.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTargets(true)}
+                    className="mt-3 rounded-lg bg-[#1F1D1A] px-3.5 py-2 text-xs font-bold text-[#F7F3EB]"
+                  >
+                    대상 학생 선택하기
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-4 gap-1.5">
+                  {displayedStudents.map(({ stu, num, submitted }) => {
+                    const displayName = cleanStudentDisplayName(stu.name) || stu.name;
+                    const memo = activeItem.memos[stu.id];
+                    return (
+                      <button
+                        key={stu.id}
+                        type="button"
+                        onPointerDown={(e) => handleCardPointerDown(e, stu)}
+                        onPointerMove={handleCardPointerMove}
+                        onPointerUp={clearPressTimer}
+                        onPointerCancel={clearPressTimer}
+                        onContextMenu={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (pressRef.current.triggered) {
+                            pressRef.current.triggered = false;
+                            return;
+                          }
+                          toggleSubmitted(stu.id);
+                        }}
+                        className={`relative flex flex-col justify-between gap-1 rounded-lg px-2 py-2 text-left transition select-none active:scale-[0.97] ${
+                          submitted
+                            ? 'border-[1.5px] border-[#1F513F] bg-[#E3EFEA]'
+                            : 'border border-[#E5DEC9] bg-[#FFFDF9] hover:border-[#C7BFA9]'
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between">
+                          <span
+                            className={`font-mono text-[11px] tabular-nums ${
+                              submitted ? 'text-[#1F513F]' : 'text-[#A8A29E]'
+                            }`}
+                          >
+                            {String(num).padStart(2, '0')}
+                          </span>
+
+                          {submitted ? (
+                            <span className="flex h-3.5 w-3.5 items-center justify-center rounded-sm bg-[#1F513F] text-[#FFFBF2]">
+                              <Check className="h-2.5 w-2.5 stroke-[3]" />
+                            </span>
+                          ) : (
+                            <span className="flex h-3.5 w-3.5 items-center justify-center rounded-sm border border-[#D4A78B] bg-[#FBF0E6] text-[10px] font-extrabold text-[#B45309]">
+                              !
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="truncate text-[13px] font-bold tracking-tight text-[#1F1D1A]">
+                          {displayName}
+                        </div>
+
+                        <div
+                          className={`truncate text-[10px] font-medium ${
+                            memo
+                              ? 'text-[#9A3412]'
+                              : submitted
+                                ? 'text-[#1F513F]'
+                                : 'text-[#8C8478]'
+                          }`}
+                        >
+                          {memo || (submitted ? '제출완료' : '미제출')}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <p className="text-center text-[11px] text-[#8C8478]">
+                짧게 터치: 제출 전환 · 길게 누르기: 학생별 메모(결석·내일 제출 등)
+              </p>
+            </>
+          )}
 
           {/* Sticky Bottom Action Bar (hidden while keyboard is open so it never covers inputs) */}
           {!keyboardOpen && (
@@ -662,13 +911,13 @@ export default function ChecklistTab({
 
       {/* Create New Collection Item Modal (top-aligned so keyboard never covers it) */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1F1D1A]/55 p-4 pt-10 sm:items-center sm:pt-4">
+        <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1F1D1A]/55 p-4 pt-8 sm:items-center sm:pt-4">
           <div className="w-full max-w-md rounded-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-[#E5DEC9] pb-2.5">
               <h3 className="text-base font-bold text-[#1F1D1A]">새 수합 안건 만들기</h3>
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
+                onClick={resetCreateModal}
                 className="rounded-md p-1 text-[#78716C] hover:bg-[#EAE3D2]"
               >
                 <X className="h-5 w-5" />
@@ -701,19 +950,134 @@ export default function ChecklistTab({
                   className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2.5 text-sm text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
                 />
               </div>
+
+              {/* Target Scope Toggle */}
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#57534E]">
+                  수합 대상
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setNewTargetMode('all')}
+                    className={`rounded-lg py-2 text-xs font-bold transition ${
+                      newTargetMode === 'all'
+                        ? 'bg-[#1F1D1A] text-[#F7F3EB]'
+                        : 'border border-[#DDD4BF] bg-[#FFFDF9] text-[#57534E]'
+                    }`}
+                  >
+                    전체 학생 ({classStudents.length}명)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewTargetMode('subset')}
+                    className={`rounded-lg py-2 text-xs font-bold transition ${
+                      newTargetMode === 'subset'
+                        ? 'bg-[#B45309] text-[#FFFBF2]'
+                        : 'border border-[#DDD4BF] bg-[#FFFDF9] text-[#57534E]'
+                    }`}
+                  >
+                    일부 대상 선택 ({newTargetIds.length}명)
+                  </button>
+                </div>
+              </div>
+
+              {newTargetMode === 'subset' && (
+                <div className="space-y-2 rounded-xl border border-[#DDD4BF] bg-[#FFFDF9] p-3">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={newTargetQuickNums}
+                      onChange={(e) => setNewTargetQuickNums(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleApplyNewTargetNums();
+                        }
+                      }}
+                      placeholder="번호 입력 (예: 1 3 7 12)"
+                      className="min-w-0 flex-1 rounded-lg border border-[#DDD4BF] bg-[#F7F3EB] px-2.5 py-1.5 text-xs text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyNewTargetNums}
+                      className="shrink-0 rounded-lg bg-[#1F1D1A] px-2.5 py-1.5 text-xs font-bold text-[#F7F3EB]"
+                    >
+                      토글
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-[#B45309]">
+                      {newTargetIds.length}명 선택됨
+                    </span>
+                    <div className="flex items-center gap-2 text-[#78716C]">
+                      <button
+                        type="button"
+                        onClick={() => setNewTargetIds(classStudents.map((s) => s.id))}
+                        className="font-bold text-[#1F513F] hover:underline"
+                      >
+                        전체 선택
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewTargetIds([])}
+                        className="hover:underline"
+                      >
+                        선택 해제
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid max-h-44 grid-cols-4 gap-1 overflow-y-auto pt-0.5">
+                    {classStudents.map((stu, idx) => {
+                      const num = classNumberMap.get(stu.id) ?? idx + 1;
+                      const displayName = cleanStudentDisplayName(stu.name) || stu.name;
+                      const selected = newTargetIds.includes(stu.id);
+                      return (
+                        <button
+                          key={stu.id}
+                          type="button"
+                          onClick={() =>
+                            setNewTargetIds((prev) =>
+                              prev.includes(stu.id)
+                                ? prev.filter((id) => id !== stu.id)
+                                : [...prev, stu.id],
+                            )
+                          }
+                          className={`rounded-md px-1.5 py-1.5 text-left text-[11px] transition ${
+                            selected
+                              ? 'border border-[#B45309] bg-[#FBF0E6] font-bold text-[#9A3412]'
+                              : 'border border-[#E5DEC9] bg-[#F7F3EB] text-[#57534E]'
+                          }`}
+                        >
+                          <div className="font-mono text-[9px] opacity-75">
+                            {String(num).padStart(2, '0')}
+                          </div>
+                          <div className="truncate">{displayName}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="mt-5 flex gap-2">
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
+                onClick={resetCreateModal}
                 className="flex-1 rounded-lg border border-[#DDD4BF] bg-[#F1EADD] py-3 text-sm font-bold text-[#57534E]"
               >
                 취소
               </button>
               <button
                 type="button"
-                disabled={!newTitle.trim()}
+                disabled={
+                  !newTitle.trim() ||
+                  (newTargetMode === 'subset' && newTargetIds.length === 0)
+                }
                 onClick={handleCreateItem}
                 className="flex-1 rounded-lg bg-[#B45309] py-3 text-sm font-bold text-[#FFFBF2] disabled:bg-[#CFC7B6]"
               >

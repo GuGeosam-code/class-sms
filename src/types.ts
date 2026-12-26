@@ -50,6 +50,7 @@ export interface CollectionItem {
   classId: string;
   title: string;
   deadline?: string;
+  targetIds?: string[]; // undefined = 전체 학생 대상, string[] = 일부 대상 학생 ID 목록
   submittedIds: string[];
   memos: Record<string, string>;
   createdAt: string;
