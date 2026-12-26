@@ -45,6 +45,7 @@ import {
   sendSingleSms,
   sleep,
 } from '../lib/sms';
+import { formatPhoneDisplay } from '../lib/phone';
 import { useKeyboardOpen } from '../lib/useKeyboardOpen';
 import {
   fetchAttendanceFromGoogleSheet,
@@ -73,6 +74,7 @@ interface SendTabProps {
   classes: ClassGroup[];
   activeClassId: string;
   students: Student[];
+  onUpdateStudent: (updated: Student) => void;
   templates: MessageTemplate[];
   onAddTemplate: (template: MessageTemplate) => void;
   onReorderTemplates: (audience: SendAudience, fromId: string, toId: string) => void;
@@ -108,6 +110,7 @@ export default function SendTab({
   classes,
   activeClassId,
   students,
+  onUpdateStudent,
   templates,
   onAddTemplate,
   onReorderTemplates,
@@ -293,10 +296,19 @@ export default function SendTab({
   const [syncSelectedIndices, setSyncSelectedIndices] = useState<number[]>([]);
   const [syncAudience, setSyncAudience] = useState<SendAudience>('parent');
 
+  // Quick phone registration modal (when tapping a 📞 미등록 card)
+  const [quickPhoneStudent, setQuickPhoneStudent] = useState<Student | null>(null);
+  const [quickStudentPhone, setQuickStudentPhone] = useState('');
+  const [quickMomPhone, setQuickMomPhone] = useState('');
+  const [quickDadPhone, setQuickDadPhone] = useState('');
+
   // Handle Android Back button to close modals cleanly
   useEffect(() => {
     const onBack = (e: Event) => {
-      if (syncOpen) {
+      if (quickPhoneStudent) {
+        e.preventDefault();
+        setQuickPhoneStudent(null);
+      } else if (syncOpen) {
         e.preventDefault();
         setSyncOpen(false);
       } else if (quickCallStudent) {
@@ -315,7 +327,7 @@ export default function SendTab({
     };
     window.addEventListener('app-back', onBack);
     return () => window.removeEventListener('app-back', onBack);
-  }, [syncOpen, quickCallStudent, confirmOpen, progressOpen, isSending]);
+  }, [quickPhoneStudent, syncOpen, quickCallStudent, confirmOpen, progressOpen, isSending]);
 
   // Drag-to-reorder template chips (supports Android touch via 240ms long-press + desktop drag)
   const [draggingTplId, setDraggingTplId] = useState<string | null>(null);
@@ -1050,8 +1062,7 @@ export default function SendTab({
           </div>
         </div>
 
-        {visibleStudents.length === 0 ? (
-          classStudents.length === 0 ? (
+        {classStudents.length === 0 ? (
             <div className="rounded-xl border border-[#DDD4BF] bg-[#FFFDF9] p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <Smartphone className="h-5 w-5 text-[#B45309]" />
@@ -1110,47 +1121,30 @@ export default function SendTab({
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D6CEBC] bg-[#FFFDF9] px-4 py-12 text-center">
-              <Users className="mb-2 h-8 w-8 text-[#B7AE9B]" />
-              <p className="text-sm font-bold text-[#1F1D1A]">
-                {isStudentMode
-                  ? '학생 본인 번호가 등록된 인원이 없습니다'
-                  : '학부모 번호가 등록된 인원이 없습니다'}
-              </p>
-              <p className="mt-1 text-xs text-[#78716C]">
-                설정 ➔ 반·학생 명단 관리에서 번호를 추가해 보세요.
-              </p>
-              <button
-                type="button"
-                onClick={onGoToStudents}
-                className="mt-4 rounded-lg bg-[#1F1D1A] px-4 py-2 text-xs font-bold text-[#F7F3EB]"
-              >
-                명단 관리하러 가기
-              </button>
-            </div>
-          )
         ) : (
           <div className="grid grid-cols-4 gap-1.5">
-            {visibleStudents.map((stu, idx) => {
-              const selected = selectedStudentIds.includes(stu.id);
+            {classStudents.map((stu, idx) => {
+              const hasPhone = hasValidPhoneForMode(stu);
+              const selected = hasPhone && selectedStudentIds.includes(stu.id);
               const sentToday = sentTodaySet.has(stu.id);
               const numLabel = String(classNumberMap.get(stu.id) ?? idx + 1).padStart(2, '0');
-              const subLabel = isStudentMode
-                ? '본인'
-                : isBothMode
-                  ? [
-                      stu.studentPhone ? '본' : '',
-                      stu.momPhone ? '모' : '',
-                      stu.dadPhone ? '부' : '',
-                    ]
-                      .filter(Boolean)
-                      .join('·')
-                  : stu.momPhone && stu.dadPhone
-                    ? '모·부'
-                    : stu.momPhone
-                      ? '모'
-                      : '부';
+              const subLabel = !hasPhone
+                ? '📞 미등록'
+                : isStudentMode
+                  ? '본인'
+                  : isBothMode
+                    ? [
+                        stu.studentPhone ? '본' : '',
+                        stu.momPhone ? '모' : '',
+                        stu.dadPhone ? '부' : '',
+                      ]
+                        .filter(Boolean)
+                        .join('·')
+                    : stu.momPhone && stu.dadPhone
+                      ? '모·부'
+                      : stu.momPhone
+                        ? '모'
+                        : '부';
 
               return (
                 <button
@@ -1166,14 +1160,23 @@ export default function SendTab({
                       cardPressRef.current.triggered = false;
                       return;
                     }
+                    if (!hasPhone) {
+                      setQuickPhoneStudent(stu);
+                      setQuickStudentPhone(stu.studentPhone || '');
+                      setQuickMomPhone(stu.momPhone || '');
+                      setQuickDadPhone(stu.dadPhone || '');
+                      return;
+                    }
                     toggleStudent(stu.id);
                   }}
                   className={`relative flex flex-col justify-between gap-1 rounded-lg px-2 py-2 text-left transition select-none active:scale-[0.97] ${
-                    selected
-                      ? isStudentMode
-                        ? 'border-[1.5px] border-[#1F513F] bg-[#E3EFEA]'
-                        : 'border-[1.5px] border-[#B45309] bg-[#F4E6CE]'
-                      : 'border border-[#E5DEC9] bg-[#FFFDF9] hover:border-[#C7BFA9]'
+                    !hasPhone
+                      ? 'border border-dashed border-[#D6CEBC] bg-[#F4EFE4] opacity-65 hover:opacity-95'
+                      : selected
+                        ? isStudentMode
+                          ? 'border-[1.5px] border-[#1F513F] bg-[#E3EFEA]'
+                          : 'border-[1.5px] border-[#B45309] bg-[#F4E6CE]'
+                        : 'border border-[#E5DEC9] bg-[#FFFDF9] hover:border-[#C7BFA9]'
                   }`}
                 >
                   <div className="flex w-full items-center justify-between">
@@ -1206,17 +1209,23 @@ export default function SendTab({
                     )}
                   </div>
 
-                  <div className="truncate text-[13px] font-bold tracking-tight text-[#1F1D1A]">
+                  <div
+                    className={`truncate text-[13px] font-bold tracking-tight ${
+                      hasPhone ? 'text-[#1F1D1A]' : 'text-[#78716C]'
+                    }`}
+                  >
                     {cleanStudentDisplayName(stu.name) || stu.name}
                   </div>
 
                   <div
-                    className={`text-[11px] font-medium ${
-                      selected
-                        ? isStudentMode
-                          ? 'text-[#1F513F]'
-                          : 'text-[#9A3412]'
-                        : 'text-[#8C8478]'
+                    className={`truncate text-[10px] font-medium ${
+                      !hasPhone
+                        ? 'text-[#8C8478]'
+                        : selected
+                          ? isStudentMode
+                            ? 'text-[#1F513F]'
+                            : 'text-[#9A3412]'
+                          : 'text-[#8C8478]'
                     }`}
                   >
                     {subLabel}
@@ -1930,6 +1939,106 @@ export default function SendTab({
                 </button>
               </>
             ) : null}
+          </div>
+        </div>
+      )}
+
+      {/* Quick Phone Registration Modal (tapping a 📞 미등록 card) */}
+      {quickPhoneStudent && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1F1D1A]/55 p-4 pt-10 sm:items-center sm:pt-4"
+          onClick={() => setQuickPhoneStudent(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[#DDD4BF] bg-[#F7F3EB] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-[#E5DEC9] pb-2.5">
+              <div>
+                <h3 className="text-base font-bold text-[#1F1D1A]">
+                  {cleanStudentDisplayName(quickPhoneStudent.name) || quickPhoneStudent.name} 번호 등록
+                </h3>
+                <p className="text-[11px] text-[#78716C]">
+                  {isStudentMode
+                    ? '학생 본인 번호를 입력하면 바로 문자를 보낼 수 있습니다.'
+                    : '학부모(어머니·아버지) 번호를 입력하면 바로 문자를 보낼 수 있습니다.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickPhoneStudent(null)}
+                className="rounded-md p-1 text-[#78716C] hover:bg-[#EAE3D2]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#1F513F]">
+                  학생 본인 번호
+                </label>
+                <input
+                  type="tel"
+                  value={quickStudentPhone}
+                  onChange={(e) => setQuickStudentPhone(formatPhoneDisplay(e.target.value))}
+                  placeholder="010-0000-0000"
+                  className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2.5 font-mono text-sm text-[#1F1D1A] focus:border-[#1F513F] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#B45309]">
+                  어머니 번호
+                </label>
+                <input
+                  type="tel"
+                  value={quickMomPhone}
+                  onChange={(e) => setQuickMomPhone(formatPhoneDisplay(e.target.value))}
+                  placeholder="010-0000-0000"
+                  className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2.5 font-mono text-sm text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#57534E]">
+                  아버지 번호
+                </label>
+                <input
+                  type="tel"
+                  value={quickDadPhone}
+                  onChange={(e) => setQuickDadPhone(formatPhoneDisplay(e.target.value))}
+                  placeholder="010-0000-0000"
+                  className="w-full rounded-lg border border-[#DDD4BF] bg-[#FFFDF9] px-3 py-2.5 font-mono text-sm text-[#1F1D1A] focus:border-[#B45309] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setQuickPhoneStudent(null)}
+                className="flex-1 rounded-lg border border-[#DDD4BF] bg-[#F1EADD] py-2.5 text-sm font-bold text-[#57534E]"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const updated: Student = {
+                    ...quickPhoneStudent,
+                    studentPhone: quickStudentPhone.trim(),
+                    momPhone: quickMomPhone.trim(),
+                    dadPhone: quickDadPhone.trim(),
+                  };
+                  onUpdateStudent(updated);
+                  setQuickPhoneStudent(null);
+                }}
+                className="flex-1 rounded-lg bg-[#1F1D1A] py-2.5 text-sm font-bold text-[#F7F3EB]"
+              >
+                저장
+              </button>
+            </div>
           </div>
         </div>
       )}

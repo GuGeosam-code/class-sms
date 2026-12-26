@@ -314,6 +314,11 @@ export default function App() {
             classes={classes}
             activeClassId={activeClassId}
             students={students}
+            onUpdateStudent={(updated) =>
+              setStudents((prev) =>
+                prev.map((s) => (s.id === updated.id ? updated : s)),
+              )
+            }
             templates={templates}
             onAddTemplate={(tpl) => setTemplates((prev) => [...prev, tpl])}
             onReorderTemplates={(targetAudience, fromId, toId) => {
