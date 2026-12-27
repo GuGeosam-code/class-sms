@@ -442,16 +442,20 @@ export default function SendTab({
     [templates, isStudentMode],
   );
 
-  // Keep selected template synced when switching audience (preserve custom mode if chosen)
+  // Keep selected template synced when switching audience (never overwrite prefill or custom mode)
   useEffect(() => {
-    if (selectedTemplateId === CUSTOM_TEMPLATE_ID) return;
-    if (
-      audienceTemplates.length > 0 &&
-      !audienceTemplates.some((t) => t.id === selectedTemplateId)
-    ) {
-      setSelectedTemplateId(audienceTemplates[0].id);
-    }
-  }, [audienceTemplates, selectedTemplateId]);
+    if (prefillRequest) return;
+    setSelectedTemplateId((prev) => {
+      if (prev === CUSTOM_TEMPLATE_ID) return prev;
+      if (
+        audienceTemplates.length > 0 &&
+        !audienceTemplates.some((t) => t.id === prev)
+      ) {
+        return audienceTemplates[0].id;
+      }
+      return prev;
+    });
+  }, [audienceTemplates, prefillRequest]);
 
   const activeTemplate = useMemo(
     () =>
@@ -669,8 +673,9 @@ export default function SendTab({
     setDraftBody(initialBody);
     setSaveAsTemplate(false);
     setNewTemplateTitle('');
-    setStudentNotes({});
-    setNotesExpanded(/\{사유\}/.test(initialBody));
+    setNotesExpanded(
+      /\{사유\}/.test(initialBody) || Object.keys(studentNotes).length > 0,
+    );
     setPreviewIdx(0);
     setConfirmOpen(true);
   };
